@@ -1,0 +1,31 @@
+{
+  "select": {
+    "label": "story",
+    "milestone": null,
+    "limit": 200
+  },
+  "dependencies": {
+    "style": "native"
+  },
+  "verify": [
+    "go build ./...",
+    "go vet ./...",
+    "go test -race ./...",
+    "test -z \"$(gofmt -l .)\""
+  ],
+  "merge": {
+    "label": "auto-merge",
+    "workflow": "auto-merge.yaml"
+  },
+  "review": {
+    "reviewers": [
+      "copilot",
+      "local"
+    ],
+    "app": {
+      "idEnv": "ZABA505_REVIEW_APP_ID",
+      "keyEnv": "ZABA505_REVIEW_APP_KEY"
+    }
+  },
+  "worktreeDir": ".claude/worktrees"
+}
