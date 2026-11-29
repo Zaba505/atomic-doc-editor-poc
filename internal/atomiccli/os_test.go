@@ -233,9 +233,12 @@ func TestOSRunner_Cancellation(t *testing.T) {
 		r := testRunner()
 		r.WaitDelay = 100 * time.Millisecond
 
-		_, err := r.Run(ctx, helperCmd(t, "ignore-interrupt"))
+		res, err := r.Run(ctx, helperCmd(t, "ignore-interrupt"))
 		require.ErrorIs(t, err, errSentinelCause)
 		require.ErrorIs(t, err, context.Cause(ctx))
+		// 128 + SIGKILL: the kill after WaitDelay ended the child, not the
+		// interrupt, which would have given 130.
+		require.Equal(t, 137, res.ExitCode, "stderr: %s", res.Stderr)
 	})
 	t.Run("ctx cancelled before Run", func(t *testing.T) {
 		t.Parallel()
@@ -274,7 +277,7 @@ func TestOSRunner_OutputLimit(t *testing.T) {
 		t.Parallel()
 		res, err := r.Run(t.Context(), helperCmd(t, "stdout-1mib"))
 		require.ErrorIs(t, err, atomiccli.ErrOutputLimit)
-		require.LessOrEqual(t, len(res.Stdout), 1024)
+		require.Equal(t, bytes.Repeat([]byte("o"), 1024), res.Stdout, "the first MaxOutput bytes are kept")
 		require.LessOrEqual(t, len(res.Stderr), 1024)
 	})
 	t.Run("1 MiB on stderr", func(t *testing.T) {
@@ -282,7 +285,7 @@ func TestOSRunner_OutputLimit(t *testing.T) {
 		res, err := r.Run(t.Context(), helperCmd(t, "stderr-1mib"))
 		require.ErrorIs(t, err, atomiccli.ErrOutputLimit)
 		require.LessOrEqual(t, len(res.Stdout), 1024)
-		require.LessOrEqual(t, len(res.Stderr), 1024)
+		require.Equal(t, bytes.Repeat([]byte("e"), 1024), res.Stderr, "the first MaxOutput bytes are kept")
 	})
 }
 
@@ -341,6 +344,16 @@ func TestOSRunner_MissingBinary(t *testing.T) {
 		Dir:  t.TempDir(),
 		Env:  childEnv(),
 	}
+
+	_, err := testRunner().Run(t.Context(), c)
+	require.ErrorIs(t, err, fs.ErrNotExist)
+	require.NotErrorIs(t, err, atomiccli.ErrInvalidCmd)
+}
+
+func TestOSRunner_MissingDir(t *testing.T) {
+	t.Parallel()
+	c := helperCmd(t, "exit0")
+	c.Dir = filepath.Join(t.TempDir(), "missing")
 
 	_, err := testRunner().Run(t.Context(), c)
 	require.ErrorIs(t, err, fs.ErrNotExist)

@@ -28,7 +28,9 @@ type Result struct {
 // Runner runs a program to completion. A non-zero exit is a Result, not an error.
 //
 // Errors: [ErrInvalidCmd]; start failures (wrapping [io/fs.ErrNotExist] for a
-// missing binary); [context.Cause] of ctx when ctx ends first; [ErrOutputLimit].
+// missing binary, and also for a Dir that does not exist, since the child's
+// chdir fails the same way); [context.Cause] of ctx when ctx ends first;
+// [ErrOutputLimit].
 type Runner interface {
 	Run(ctx context.Context, c Cmd) (Result, error)
 }

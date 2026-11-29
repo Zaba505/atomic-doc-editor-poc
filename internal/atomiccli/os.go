@@ -15,6 +15,12 @@ import (
 // only code in the module that imports os/exec.
 //
 // Both fields are required (> 0), so the zero OSRunner refuses every Cmd.
+//
+// WaitDelay bounds more than cancellation. Once the child has exited, Run also
+// waits at most WaitDelay for its stdout and stderr to close, which a
+// grandchild still holding them open would otherwise delay forever. When that
+// bound is hit after an exit 0, Run returns an error wrapping
+// [exec.ErrWaitDelay].
 type OSRunner struct {
 	WaitDelay time.Duration // after the interrupt sent on cancel, before kill
 	MaxOutput int           // bytes kept per stream
