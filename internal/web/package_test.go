@@ -1,6 +1,7 @@
 package web_test
 
 import (
+	"context"
 	"embed"
 	"go/ast"
 	"go/parser"
@@ -13,7 +14,9 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/Zaba505/atomic-doc-editor-poc/internal/editor"
 	"github.com/Zaba505/atomic-doc-editor-poc/internal/web"
+	"github.com/Zaba505/atomic-doc-editor-poc/internal/workspace"
 )
 
 // sources is this package's own Go files, embedded so that the test reads no
@@ -43,6 +46,7 @@ func TestPackageBoundary(t *testing.T) {
 		"FilePath": true, "Home": true, "File": true, "TreePath": true, "Changes": true,
 		"Views": true, "CurrentView": true, "Push": true, "Asset": true, "Static": true,
 		"AllViews": true, "Switched": true, "Closed": true,
+		"Content": true, "Base": true, "View": true, // the editor form's fields
 		"ErrNoSetup": true, "ErrInvalidOptions": true, "errNoAsset": true,
 		"errNoSession": true, "errNotHTMX": true, "errCrossOrigin": true,
 	}
@@ -107,8 +111,18 @@ func TestPackageBoundary(t *testing.T) {
 func TestEditorInterface(t *testing.T) {
 	t.Parallel()
 	typ := reflect.TypeFor[web.Editor]()
-	require.Equal(t, 1, typ.NumMethod())
-	require.Equal(t, "Tree", typ.Method(0).Name)
+	var methods []string
+	for i := range typ.NumMethod() {
+		methods = append(methods, typ.Method(i).Name)
+	}
+	require.Equal(t, []string{"Open", "Save", "Tree"}, methods)
+
+	open, ok := typ.MethodByName("Open")
+	require.True(t, ok)
+	require.Equal(t, reflect.TypeFor[func(context.Context, workspace.Path) (editor.OpenFile, error)](), open.Type)
+	save, ok := typ.MethodByName("Save")
+	require.True(t, ok)
+	require.Equal(t, reflect.TypeFor[func(context.Context, editor.SaveRequest) (editor.OpenFile, error)](), save.Type)
 }
 
 func TestOptionsFields(t *testing.T) {

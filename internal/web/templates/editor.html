@@ -1,0 +1,53 @@
+{{define "editor" -}}
+<div class="editor" data-buffer="{{.Buffer}}">
+{{template "editor-header" .}}
+{{- template "editor-banners" .}}
+{{- if .Unshown}}
+<p class="unshown">{{.Unshown}}</p>
+{{- else}}
+{{template "editor-form" .}}
+{{- end}}
+</div>
+{{- end}}
+
+{{define "editor-stale" -}}
+<div class="editor editor-stale" data-buffer="{{.Buffer}}">
+{{template "editor-header" .}}
+<p class="stale" role="alert">{{.Path}} changed on disk since you opened it.</p>
+{{- template "editor-banners" .}}
+{{template "editor-form" .}}
+</div>
+{{- end}}
+
+{{define "editor-header" -}}
+<div class="editor-header">
+<span class="path">{{.Path}}</span>
+<span id="file-state" hx-get="{{.URL}}" hx-trigger="file-changed from:body" hx-select="#file-state" hx-swap="outerHTML">
+{{- with .State}}{{with $.Code}}<span class="code">{{.}}</span> {{end}}<span class="state">{{.}}</span>{{end -}}
+</span>
+{{- with .EOL}} <span class="eol" title="line endings">{{.}}</span>{{end}}
+{{- with .BOM}} <span class="bom" title="encoding">{{.}}</span>{{end}}
+</div>
+{{- end}}
+
+{{define "editor-banners" -}}
+{{range .Banners}}
+<p class="banner" role="note">{{.}}</p>
+{{- end}}
+{{- end}}
+
+{{define "editor-form" -}}
+<form class="editor-form" hx-put="{{.URL}}" hx-encoding="multipart/form-data" hx-target="#editor" hx-swap="innerHTML" hx-disabled-elt="find button">
+<input type="hidden" name="base" value="{{.Base}}">
+<input type="hidden" name="view" value="{{.View}}">
+<textarea name="content" spellcheck="false" aria-label="{{.Path}}"{{if .Readonly}} readonly{{end}}>
+{{.Text}}</textarea>
+<div class="editor-actions">
+{{- if .Save}}
+<button type="submit" class="save" title="Save (Ctrl+S)">Save <kbd>Ctrl+S</kbd></button>
+{{- end}}
+<button type="button" class="reload" hx-get="{{.URL}}" hx-target="#editor" hx-swap="innerHTML">Reload</button>
+<span class="unsaved"{{if ne .Buffer "unsaved"}} hidden{{end}}>● unsaved changes</span>
+</div>
+</form>
+{{- end}}

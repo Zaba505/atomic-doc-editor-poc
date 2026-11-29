@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -24,14 +25,21 @@ import (
 // The service is the Editor the program wires in.
 var _ web.Editor = (*editor.Service)(nil)
 
-// fakeEditor answers Tree with a fixed view or error, and records each call
-// under a mutex.
+// fakeEditor answers Tree, Open and Save with fixed results, and records
+// each call under a mutex.
 type fakeEditor struct {
 	tree editor.TreeView
 	err  error
 
-	mu    sync.Mutex
-	calls int
+	open    editor.OpenFile
+	openErr error
+	saved   editor.OpenFile
+	saveErr error
+
+	mu        sync.Mutex
+	calls     int
+	opened    []workspace.Path
+	saveCalls []editor.SaveRequest
 }
 
 func (f *fakeEditor) Tree(context.Context) (editor.TreeView, error) {
@@ -41,10 +49,36 @@ func (f *fakeEditor) Tree(context.Context) (editor.TreeView, error) {
 	return f.tree, f.err
 }
 
+func (f *fakeEditor) Open(_ context.Context, p workspace.Path) (editor.OpenFile, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.opened = append(f.opened, p)
+	return f.open, f.openErr
+}
+
+func (f *fakeEditor) Save(_ context.Context, req editor.SaveRequest) (editor.OpenFile, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.saveCalls = append(f.saveCalls, req)
+	return f.saved, f.saveErr
+}
+
 func (f *fakeEditor) treeCalls() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.calls
+}
+
+func (f *fakeEditor) openCalls() []workspace.Path {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.opened)
+}
+
+func (f *fakeEditor) saves() []editor.SaveRequest {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.saveCalls)
 }
 
 func setup() *humus.Setup {
@@ -255,9 +289,7 @@ func TestWrongMethods(t *testing.T) {
 func TestUnservedPaths(t *testing.T) {
 	t.Parallel()
 	h := newSite(t, &fakeEditor{})
-	// The file routes arrive with #22; until then they are a 404 like any
-	// other path no route serves.
-	for _, target := range []string{"/files/README.md", "/changes", "/nope"} {
+	for _, target := range []string{"/changes", "/nope"} {
 		w := serve(t, h, http.MethodGet, target, nil)
 		require.Equal(t, http.StatusNotFound, w.Code, target)
 	}
