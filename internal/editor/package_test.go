@@ -34,7 +34,7 @@ func TestPackageBoundary(t *testing.T) {
 		"github.com/Zaba505/atomic-doc-editor-poc/internal/workspace": true,
 	}
 	clock := map[string]bool{"After": true, "AfterFunc": true, "NewTimer": true, "NewTicker": true, "Tick": true, "Sleep": true, "Now": true, "Since": true, "Until": true}
-	later := map[string]bool{"Switched": true, "CreatedView": true, "SwitchFailed": true, "Pushed": true}
+	later := map[string]bool{"Pushed": true}
 
 	names, err := fs.Glob(sources, "*.go")
 	require.NoError(t, err)
@@ -115,8 +115,22 @@ func methods[T any]() []string {
 
 func TestInterfaces(t *testing.T) {
 	t.Parallel()
-	require.Equal(t, []string{"IdentityByName", "Record", "Status", "Tracked", "Views", "Whoami"}, methods[editor.Repo]())
+	require.Equal(t, []string{"CreateView", "IdentityByName", "Record", "Status", "SwitchView", "Tracked", "Views", "Whoami"}, methods[editor.Repo]())
 	require.Equal(t, []string{"List", "Read", "Stat", "Write"}, methods[editor.Files]())
+}
+
+// TestViewMethods checks that the switch and the create take nothing but
+// names, so no caller can ask atomic to force, stash or switch while
+// creating (D4, D5).
+func TestViewMethods(t *testing.T) {
+	t.Parallel()
+	typ := reflect.TypeFor[editor.Repo]()
+	sw, ok := typ.MethodByName("SwitchView")
+	require.True(t, ok)
+	require.Equal(t, "func(context.Context, string) error", sw.Type.String())
+	cr, ok := typ.MethodByName("CreateView")
+	require.True(t, ok)
+	require.Equal(t, "func(context.Context, string, string) error", cr.Type.String())
 }
 
 func TestConfigFields(t *testing.T) {

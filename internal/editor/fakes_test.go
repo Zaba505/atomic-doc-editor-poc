@@ -70,7 +70,8 @@ type statusResult struct {
 // views and viewsErr; Whoami answers whoami and whoamiErr; IdentityByName
 // answers byName and byNameErr, whatever name it is given. onStatus, when
 // set, runs inside each Status call with its context and 0-based index, and
-// onRecord, when set, answers each Record call.
+// onRecord, when set, answers each Record call; onSwitch and onCreate, when
+// set, answer each SwitchView and CreateView call, which otherwise succeed.
 type fakeRepo struct {
 	flight *inflight
 
@@ -86,6 +87,8 @@ type fakeRepo struct {
 	byNameErr  error
 	onStatus   func(ctx context.Context, n int)
 	onRecord   func(ctx context.Context, req repo.RecordRequest) (repo.Change, error)
+	onSwitch   func(ctx context.Context, name string) error
+	onCreate   func(ctx context.Context, name, from string) error
 	records    []repo.RecordRequest
 	calls      []call
 	nStatus    int
@@ -186,6 +189,37 @@ func (r *fakeRepo) Record(ctx context.Context, req repo.RecordRequest) (repo.Cha
 	}
 	r.record(ctx, "Record", strings.Join(req.Paths, ","))
 	return change, err
+}
+
+// SwitchView answers onSwitch, or nil when it is nil.
+func (r *fakeRepo) SwitchView(ctx context.Context, name string) error {
+	r.flight.enter()
+	defer r.flight.exit()
+	r.mu.Lock()
+	hook := r.onSwitch
+	r.mu.Unlock()
+	var err error
+	if hook != nil {
+		err = hook(ctx, name)
+	}
+	r.record(ctx, "SwitchView", name)
+	return err
+}
+
+// CreateView answers onCreate, or nil when it is nil. Its call's Arg is
+// "<name> from <from>".
+func (r *fakeRepo) CreateView(ctx context.Context, name, from string) error {
+	r.flight.enter()
+	defer r.flight.exit()
+	r.mu.Lock()
+	hook := r.onCreate
+	r.mu.Unlock()
+	var err error
+	if hook != nil {
+		err = hook(ctx, name, from)
+	}
+	r.record(ctx, "CreateView", name+" from "+from)
+	return err
 }
 
 // Records returns every request Record received, in order.
