@@ -1625,7 +1625,7 @@ A test asserts that a failed record's `Error()` contains neither the message nor
 
 The backlog has 32 issues, one pull request each. The issues hold the acceptance
 criteria; this section gives only the order and the dependencies. Story keys (S1, S2, …) are used
-throughout this document.
+throughout this document; the Issue column maps each key to its GitHub issue.
 
 **How stories are scoped.**
 - **The `story` label.** Every item labelled `story` is worked by the autonomous backlog agent and
@@ -1647,40 +1647,40 @@ throughout this document.
 - **Sizes.** S is up to about 200 lines of non-test Go (or docs and CI only), M about 200 to 450,
   and L about 450 to 600 or with unusually heavy tests.
 
-| Key | Story | Blocked by | Size | Notes |
-|---|---|---|---|---|
-| S1 | **atomiccli**: create the module and run programs with an explicit environment | — | M |  |
-| S2 | **ci**: run the verify commands on every pull request | S1 | S |  |
-| S3 | **atomiccli**: build atomic's child environment and find the binary on path | S1 | S |  |
-| S4 | **atomiccli**: build atomic's argv in one shape and script it in tests | S1 | M |  |
-| S5 | **repo**: define project urls, view names, documents and typed errors | S1 | M |  |
-| S6 | **workspace**: confine browser paths and decode and encode text files | S1 | M |  |
-| S7 | **workspace**: read, write and list files inside the working copy | S6 | M |  |
-| S8 | **selfsigned**: make the per-run tls certificate in memory | S1 | M |  |
-| S9 | **app**: read the docedit settings and define the host | S3, S5 | M |  |
-| S10 | **bootstrap**: clone or verify the working copy at startup | S3, S5, S9 | L |  |
-| S11 | **editor**: serialise working-copy access and open and save files | S5, S7 | L |  |
-| S12 | **editor**: summarise views, identity, push state and unrecorded changes | S11 | M |  |
-| S13 | **editor**: record the selected files behind the record gates | S12 | M |  |
-| S14 | **editor**: switch and create views behind the switch gate | S12 | M |  |
-| S15 | **editor**: plan and push the current view and track push baselines | S12 | M |  |
-| S16 | **web**: serve the page shell, file tree, static assets and error page | S9, S11 | L |  |
-| S17 | **web**: guard every request with host, session, origin, size and header checks | S16 | M |  |
-| S18 | **web**: open and save files in the editor panel | S11, S17 | M |  |
-| S19 | **web**: list unrecorded changes and record them | S13, S18 | M |  |
-| S20 | **web**: show, switch and create views in the viewbar | S14, S18, S19 | L |  |
-| S21 | **web**: confirm a push and show its result | S15, S20 | M |  |
-| S22 | **repo**: capture atomic 0.22.1 golden samples | S5 | L | **Requires the atomic CLI** (0.22.1, offline) |
-| S23 | **repo**: classify atomic failures into typed errors | S4, S22 | M |  |
-| S24 | **repo**: read status, views, identities, remotes and the version | S4, S23 | L |  |
-| S25 | **repo**: record changes and create and switch views | S24 | M |  |
-| S26 | **repo**: clone, push and list remote views | S24 | M |  |
-| S27 | **app**: wire the service together and start it from main | S3, S4, S7, S8, S9, S10, S19, S21, S25, S26 | L |  |
-| S28 | **app**: serve the wired editor over tls end to end | S27 | M |  |
-| S29 | **docs**: explain how to run the editor in the readme | S28 | S |  |
-| S30 | **repo**: exercise the operations against the real atomic cli | S2, S3, S7, S25, S26 | M | **Requires the atomic CLI** (0.22.1, offline) |
-| S31 | **acceptance**: check the editor against a real atomic.storage project | S29, S30 | M | `manual`: the owner runs it; the agent never does |
-| S32 | **repo**: replace synthetic goldens with sanitised remote samples | S31 | M |  |
+| Key | Issue | Story | Blocked by | Size | Notes |
+|---|---|---|---|---|---|
+| S1 | [#5](https://github.com/Zaba505/atomic-doc-editor-poc/issues/5) | **atomiccli**: create the module and run programs with an explicit environment | — | M |  |
+| S2 | [#6](https://github.com/Zaba505/atomic-doc-editor-poc/issues/6) | **ci**: run the verify commands on every pull request | S1 | S |  |
+| S3 | [#7](https://github.com/Zaba505/atomic-doc-editor-poc/issues/7) | **atomiccli**: build atomic's child environment and find the binary on path | S1 | S |  |
+| S4 | [#8](https://github.com/Zaba505/atomic-doc-editor-poc/issues/8) | **atomiccli**: build atomic's argv in one shape and script it in tests | S1 | M |  |
+| S5 | [#9](https://github.com/Zaba505/atomic-doc-editor-poc/issues/9) | **repo**: define project urls, view names, documents and typed errors | S1 | M |  |
+| S6 | [#10](https://github.com/Zaba505/atomic-doc-editor-poc/issues/10) | **workspace**: confine browser paths and decode and encode text files | S1 | M |  |
+| S7 | [#11](https://github.com/Zaba505/atomic-doc-editor-poc/issues/11) | **workspace**: read, write and list files inside the working copy | S6 | M |  |
+| S8 | [#12](https://github.com/Zaba505/atomic-doc-editor-poc/issues/12) | **selfsigned**: make the per-run tls certificate in memory | S1 | M |  |
+| S9 | [#13](https://github.com/Zaba505/atomic-doc-editor-poc/issues/13) | **app**: read the docedit settings and define the host | S3, S5 | M |  |
+| S10 | [#14](https://github.com/Zaba505/atomic-doc-editor-poc/issues/14) | **bootstrap**: clone or verify the working copy at startup | S3, S5, S9 | L |  |
+| S11 | [#15](https://github.com/Zaba505/atomic-doc-editor-poc/issues/15) | **editor**: serialise working-copy access and open and save files | S5, S7 | L |  |
+| S12 | [#16](https://github.com/Zaba505/atomic-doc-editor-poc/issues/16) | **editor**: summarise views, identity, push state and unrecorded changes | S11 | M |  |
+| S13 | [#17](https://github.com/Zaba505/atomic-doc-editor-poc/issues/17) | **editor**: record the selected files behind the record gates | S12 | M |  |
+| S14 | [#18](https://github.com/Zaba505/atomic-doc-editor-poc/issues/18) | **editor**: switch and create views behind the switch gate | S12 | M |  |
+| S15 | [#19](https://github.com/Zaba505/atomic-doc-editor-poc/issues/19) | **editor**: plan and push the current view and track push baselines | S12 | M |  |
+| S16 | [#20](https://github.com/Zaba505/atomic-doc-editor-poc/issues/20) | **web**: serve the page shell, file tree, static assets and error page | S9, S11 | L |  |
+| S17 | [#21](https://github.com/Zaba505/atomic-doc-editor-poc/issues/21) | **web**: guard every request with host, session, origin, size and header checks | S16 | M |  |
+| S18 | [#22](https://github.com/Zaba505/atomic-doc-editor-poc/issues/22) | **web**: open and save files in the editor panel | S11, S17 | M |  |
+| S19 | [#23](https://github.com/Zaba505/atomic-doc-editor-poc/issues/23) | **web**: list unrecorded changes and record them | S13, S18 | M |  |
+| S20 | [#24](https://github.com/Zaba505/atomic-doc-editor-poc/issues/24) | **web**: show, switch and create views in the viewbar | S14, S18, S19 | L |  |
+| S21 | [#25](https://github.com/Zaba505/atomic-doc-editor-poc/issues/25) | **web**: confirm a push and show its result | S15, S20 | M |  |
+| S22 | [#26](https://github.com/Zaba505/atomic-doc-editor-poc/issues/26) | **repo**: capture atomic 0.22.1 golden samples | S5 | L | **Requires the atomic CLI** (0.22.1, offline) |
+| S23 | [#27](https://github.com/Zaba505/atomic-doc-editor-poc/issues/27) | **repo**: classify atomic failures into typed errors | S4, S22 | M |  |
+| S24 | [#28](https://github.com/Zaba505/atomic-doc-editor-poc/issues/28) | **repo**: read status, views, identities, remotes and the version | S4, S23 | L |  |
+| S25 | [#29](https://github.com/Zaba505/atomic-doc-editor-poc/issues/29) | **repo**: record changes and create and switch views | S24 | M |  |
+| S26 | [#30](https://github.com/Zaba505/atomic-doc-editor-poc/issues/30) | **repo**: clone, push and list remote views | S24 | M |  |
+| S27 | [#31](https://github.com/Zaba505/atomic-doc-editor-poc/issues/31) | **app**: wire the service together and start it from main | S3, S4, S7, S8, S9, S10, S19, S21, S25, S26 | L |  |
+| S28 | [#32](https://github.com/Zaba505/atomic-doc-editor-poc/issues/32) | **app**: serve the wired editor over tls end to end | S27 | M |  |
+| S29 | [#33](https://github.com/Zaba505/atomic-doc-editor-poc/issues/33) | **docs**: explain how to run the editor in the readme | S28 | S |  |
+| S30 | [#34](https://github.com/Zaba505/atomic-doc-editor-poc/issues/34) | **repo**: exercise the operations against the real atomic cli | S2, S3, S7, S25, S26 | M | **Requires the atomic CLI** (0.22.1, offline) |
+| S31 | [#35](https://github.com/Zaba505/atomic-doc-editor-poc/issues/35) | **acceptance**: check the editor against a real atomic.storage project | S29, S30 | M | `manual`: the owner runs it; the agent never does |
+| S32 | [#36](https://github.com/Zaba505/atomic-doc-editor-poc/issues/36) | **repo**: replace synthetic goldens with sanitised remote samples | S31 | M |  |
 
 ---
 
