@@ -1,0 +1,130 @@
+package editor_test
+
+import (
+	"embed"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"io/fs"
+	"reflect"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/Zaba505/atomic-doc-editor-poc/internal/editor"
+)
+
+// sources is this package's own Go files, embedded so that the test reads no
+// disk at run time.
+//
+//go:embed *.go
+var sources embed.FS
+
+// TestPackageBoundary checks design §2.2 and §3.4 for internal/editor: it
+// imports only the standard library, internal/repo and internal/workspace;
+// it has no init function and no package-level var but the compile-time
+// check that *workspace.Workspace is a Files; it names no clock or timer of
+// package time; and it exports none of the names later stories add here.
+func TestPackageBoundary(t *testing.T) {
+	t.Parallel()
+	allowed := map[string]bool{
+		"github.com/Zaba505/atomic-doc-editor-poc/internal/repo":      true,
+		"github.com/Zaba505/atomic-doc-editor-poc/internal/workspace": true,
+	}
+	clock := map[string]bool{"After": true, "AfterFunc": true, "NewTimer": true, "NewTicker": true, "Tick": true, "Sleep": true, "Now": true, "Since": true, "Until": true}
+	later := map[string]bool{"Recorded": true, "Switched": true, "CreatedView": true, "SwitchFailed": true, "Pushed": true}
+
+	names, err := fs.Glob(sources, "*.go")
+	require.NoError(t, err)
+	var files int
+	for _, name := range names {
+		if strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		files++
+		src, err := sources.ReadFile(name)
+		require.NoError(t, err)
+		fset := token.NewFileSet()
+		f, err := parser.ParseFile(fset, name, src, parser.SkipObjectResolution)
+		require.NoError(t, err)
+
+		timeName := ""
+		for _, imp := range f.Imports {
+			path, err := strconv.Unquote(imp.Path.Value)
+			require.NoError(t, err)
+			first, _, _ := strings.Cut(path, "/")
+			if strings.Contains(first, ".") {
+				require.True(t, allowed[path], "%s imports %s", name, path)
+			}
+			require.NotContains(t, []string{"os", "os/exec", "net", "net/http", "math/rand", "math/rand/v2", "crypto/rand", "log", "log/slog"}, path, "%s imports %s", name, path)
+			if path == "time" {
+				timeName = "time"
+				if imp.Name != nil {
+					timeName = imp.Name.Name
+				}
+			}
+		}
+
+		ast.Inspect(f, func(n ast.Node) bool {
+			sel, ok := n.(*ast.SelectorExpr)
+			if !ok || timeName == "" {
+				return true
+			}
+			if id, ok := sel.X.(*ast.Ident); ok && id.Name == timeName {
+				require.False(t, clock[sel.Sel.Name], "%s uses time.%s at %s", name, sel.Sel.Name, fset.Position(sel.Pos()))
+			}
+			return true
+		})
+
+		for _, decl := range f.Decls {
+			switch d := decl.(type) {
+			case *ast.FuncDecl:
+				require.False(t, d.Recv == nil && d.Name.Name == "init", "%s has an init function", name)
+				require.False(t, later[d.Name.Name], "%s declares %s", name, d.Name.Name)
+			case *ast.GenDecl:
+				for _, spec := range d.Specs {
+					switch s := spec.(type) {
+					case *ast.ValueSpec:
+						for _, id := range s.Names {
+							require.False(t, later[id.Name], "%s declares %s", name, id.Name)
+							if d.Tok == token.VAR {
+								require.Equal(t, "_", id.Name, "%s has a package-level var %s", name, id.Name)
+							}
+						}
+					case *ast.TypeSpec:
+						require.False(t, later[s.Name.Name], "%s declares %s", name, s.Name.Name)
+					}
+				}
+			}
+		}
+	}
+	require.NotZero(t, files)
+}
+
+// methods returns the names of interface type T's methods.
+func methods[T any]() []string {
+	typ := reflect.TypeFor[T]()
+	var names []string
+	for i := range typ.NumMethod() {
+		names = append(names, typ.Method(i).Name)
+	}
+	return names
+}
+
+func TestInterfaces(t *testing.T) {
+	t.Parallel()
+	require.Equal(t, []string{"Status", "Tracked"}, methods[editor.Repo]())
+	require.Equal(t, []string{"List", "Read", "Write"}, methods[editor.Files]())
+}
+
+func TestConfigFields(t *testing.T) {
+	t.Parallel()
+	typ := reflect.TypeFor[editor.Config]()
+	var fields []string
+	for i := range typ.NumField() {
+		fields = append(fields, typ.Field(i).Name)
+	}
+	require.Equal(t, []string{"Repo", "Files", "Now", "Lifetime", "Identity", "Cloned", "LockWait", "CLITimeout", "PushTimeout", "RequestTimeout"}, fields)
+}

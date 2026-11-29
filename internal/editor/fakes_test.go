@@ -1,0 +1,204 @@
+package editor_test
+
+import (
+	"context"
+	"io/fs"
+	"runtime"
+	"slices"
+	"sync"
+	"time"
+
+	"github.com/Zaba505/atomic-doc-editor-poc/internal/editor"
+	"github.com/Zaba505/atomic-doc-editor-poc/internal/repo"
+	"github.com/Zaba505/atomic-doc-editor-poc/internal/workspace"
+)
+
+// call is one call a fake received: the operation, its argument, and what
+// its context looked like while the call ran.
+type call struct {
+	Op          string
+	Arg         string
+	Deadline    time.Time
+	HasDeadline bool
+	Err         error // ctx.Err() as the call returned
+}
+
+// inflight counts the fake calls running at once, across every fake that
+// shares it, and remembers the most it saw.
+type inflight struct {
+	mu       sync.Mutex
+	now, max int
+}
+
+func (n *inflight) enter() {
+	if n == nil {
+		return
+	}
+	n.mu.Lock()
+	n.now++
+	n.max = max(n.max, n.now)
+	n.mu.Unlock()
+	// Let any other goroutine that is wrongly running at the same time get
+	// as far as entering a fake too.
+	runtime.Gosched()
+}
+
+func (n *inflight) exit() {
+	if n == nil {
+		return
+	}
+	n.mu.Lock()
+	n.now--
+	n.mu.Unlock()
+}
+
+func (n *inflight) Max() int {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.max
+}
+
+// statusResult is one answer of fakeRepo.Status.
+type statusResult struct {
+	st  repo.Status
+	err error
+}
+
+// fakeRepo is an in-memory editor.Repo. Status answers from statuses in
+// order and repeats the last one; Tracked answers from tracked. onStatus,
+// when set, runs inside each Status call with its context and 0-based index.
+type fakeRepo struct {
+	flight *inflight
+
+	mu         sync.Mutex
+	statuses   []statusResult
+	tracked    map[string]bool
+	trackedErr error
+	onStatus   func(ctx context.Context, n int)
+	calls      []call
+	nStatus    int
+}
+
+var _ editor.Repo = (*fakeRepo)(nil)
+
+func (r *fakeRepo) record(ctx context.Context, op, arg string) {
+	d, ok := ctx.Deadline()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.calls = append(r.calls, call{Op: op, Arg: arg, Deadline: d, HasDeadline: ok, Err: ctx.Err()})
+}
+
+func (r *fakeRepo) Calls() []call {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.calls)
+}
+
+func (r *fakeRepo) Ops() []string {
+	var ops []string
+	for _, c := range r.Calls() {
+		ops = append(ops, c.Op)
+	}
+	return ops
+}
+
+func (r *fakeRepo) Status(ctx context.Context) (repo.Status, error) {
+	r.flight.enter()
+	defer r.flight.exit()
+	r.mu.Lock()
+	n := r.nStatus
+	r.nStatus++
+	hook := r.onStatus
+	var res statusResult
+	if len(r.statuses) > 0 {
+		res = r.statuses[min(n, len(r.statuses)-1)]
+	}
+	r.mu.Unlock()
+	if hook != nil {
+		hook(ctx, n)
+	}
+	r.record(ctx, "Status", "")
+	return res.st, res.err
+}
+
+func (r *fakeRepo) Tracked(ctx context.Context, path string) (bool, error) {
+	r.flight.enter()
+	defer r.flight.exit()
+	r.record(ctx, "Tracked", path)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.tracked[path], r.trackedErr
+}
+
+// readResult is one answer of fakeFiles.Read.
+type readResult struct {
+	doc workspace.Document
+	err error
+}
+
+// fakeFiles is an in-memory editor.Files. Read answers from reads by path,
+// and fs.ErrNotExist for any other; Write runs write, or fails when it is
+// nil.
+type fakeFiles struct {
+	flight *inflight
+
+	mu      sync.Mutex
+	listing workspace.Listing
+	listErr error
+	reads   map[string]readResult
+	write   func(p workspace.Path, base, text string) (workspace.Document, error)
+	calls   []call
+}
+
+var _ editor.Files = (*fakeFiles)(nil)
+
+func (f *fakeFiles) record(op, arg string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, call{Op: op, Arg: arg})
+}
+
+func (f *fakeFiles) Ops() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var ops []string
+	for _, c := range f.calls {
+		ops = append(ops, c.Op)
+	}
+	return ops
+}
+
+func (f *fakeFiles) List() (workspace.Listing, error) {
+	f.flight.enter()
+	defer f.flight.exit()
+	f.record("List", "")
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.listing, f.listErr
+}
+
+func (f *fakeFiles) Read(p workspace.Path) (workspace.Document, error) {
+	f.flight.enter()
+	defer f.flight.exit()
+	f.record("Read", p.String())
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	res, ok := f.reads[p.String()]
+	if !ok {
+		return workspace.Document{}, fs.ErrNotExist
+	}
+	return res.doc, res.err
+}
+
+func (f *fakeFiles) Write(p workspace.Path, base, text string) (workspace.Document, error) {
+	f.flight.enter()
+	defer f.flight.exit()
+	f.record("Write", p.String())
+	f.mu.Lock()
+	write := f.write
+	f.mu.Unlock()
+	if write == nil {
+		return workspace.Document{}, fs.ErrPermission
+	}
+	return write(p, base, text)
+}
