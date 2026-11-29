@@ -347,6 +347,7 @@ func TestFilePathNotFound(t *testing.T) {
 	t.Parallel()
 	ed := &fakeEditor{open: guide(t, "x\n"), saved: guide(t, "x\n")}
 	h := newSite(t, ed)
+	missing := serve(t, newSite(t, &fakeEditor{openErr: fs.ErrNotExist}), http.MethodGet, "/files/docs/guide.md", htmx).Body.String()
 	for _, target := range badPaths() {
 		name := target
 		if len(name) > 40 {
@@ -355,6 +356,7 @@ func TestFilePathNotFound(t *testing.T) {
 		w := serve(t, h, http.MethodGet, target, htmx)
 		require.Equal(t, http.StatusNotFound, w.Code, "GET "+name)
 		require.Equal(t, "#flash", w.Header().Get("HX-Retarget"), "GET "+name)
+		require.Equal(t, missing, w.Body.String(), "GET "+name+" reads like a missing file")
 
 		w = put(t, h, target, saveFields("x\n"))
 		require.Equal(t, http.StatusNotFound, w.Code, "PUT "+name)
@@ -478,6 +480,22 @@ func TestSave(t *testing.T) {
 		require.Equal(t, map[string]string{"base": diskBase, "view": "feature"}, r.hidden)
 		require.NotEmpty(t, r.reloadAttrs)
 		require.False(t, r.save)
+		require.Contains(t, r.textareaAttrs, " readonly")
+	})
+
+	t.Run("409 stale onto a file no longer editable keeps the text readonly", func(t *testing.T) {
+		cur := guide(t, "")
+		cur.Doc = workspace.Document{Path: mustPath(t, "docs/guide.md"), ReadOnly: "binary or not UTF-8; not editable"}
+		cur.Editable = false
+		ed := &fakeEditor{saveErr: &editor.Refusal{Reason: editor.Stale, Current: &cur}}
+		w := put(t, newSite(t, ed), "/files/docs/guide.md", saveFields("my text\n"))
+		require.Equal(t, http.StatusConflict, w.Code)
+		r := parseEditor(t, w.Body.String())
+		require.Equal(t, "editor editor-stale", r.class)
+		require.Equal(t, "my text\n", r.text)
+		require.Contains(t, r.textareaAttrs, " readonly")
+		require.False(t, r.save)
+		require.NotEmpty(t, r.reloadAttrs)
 	})
 
 	t.Run("422 too large keeps the text, and Save isn't called", func(t *testing.T) {
@@ -495,6 +513,7 @@ func TestSave(t *testing.T) {
 		require.Len(t, r.banners, 1)
 		require.Contains(t, r.banners[0], "too large")
 		require.True(t, r.save)
+		require.NotContains(t, r.textareaAttrs, "readonly")
 		require.Empty(t, ed.saves())
 	})
 
@@ -508,6 +527,7 @@ func TestSave(t *testing.T) {
 		require.Equal(t, []string{"untracked: not editable here"}, r.banners)
 		require.Equal(t, "my text\n", r.text)
 		require.False(t, r.save)
+		require.Contains(t, r.textareaAttrs, " readonly")
 	})
 
 	for _, reason := range []editor.Reason{editor.Busy, editor.Locked} {

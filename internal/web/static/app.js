@@ -49,6 +49,38 @@
     setBuffer(root ? root.getAttribute("data-buffer") : "saved");
   });
 
+  // While a save is in flight, the textarea is readonly: anything typed then
+  // would be replaced by the answer's fragment, and B reset to saved, with
+  // nothing asking first. A save answered elsewhere, such as a 503 into
+  // #flash, leaves the textarea in place, so it is made writable again.
+  function isSave(detail) {
+    const elt = detail.elt;
+    return elt instanceof HTMLFormElement && elt.classList.contains("editor-form") &&
+      detail.requestConfig && detail.requestConfig.verb === "put";
+  }
+
+  document.addEventListener("htmx:beforeRequest", function (evt) {
+    if (!isSave(evt.detail)) {
+      return;
+    }
+    const text = evt.detail.elt.querySelector("textarea[name=content]");
+    if (text && !text.readOnly) {
+      text.readOnly = true;
+      text.setAttribute("data-saving", "");
+    }
+  });
+
+  document.addEventListener("htmx:afterRequest", function (evt) {
+    if (!isSave(evt.detail)) {
+      return;
+    }
+    const text = evt.detail.elt.querySelector("textarea[data-saving]");
+    if (text && text.isConnected) {
+      text.readOnly = false;
+      text.removeAttribute("data-saving");
+    }
+  });
+
   // While B is unsaved, a request that would replace #editor, other than the
   // Save itself, asks first: a tree link or Reload. #file-state's refresh
   // targets itself, so it never asks.

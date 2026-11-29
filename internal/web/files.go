@@ -99,23 +99,28 @@ func newEditorView(p workspace.Path, f editor.OpenFile) editorView {
 
 // submittedView is the editor re-rendered around what the user submitted,
 // with message as its banner: B stays unsaved, and the form keeps the
-// submitted text, base and view. save says whether it keeps its Save button.
+// submitted text, base and view. save says whether it keeps its Save button;
+// without one, the textarea is readonly, since nothing typed into it could be
+// saved.
 func submittedView(p workspace.Path, s submission, message string, save bool) editorView {
 	return editorView{
-		Path:    p.String(),
-		URL:     fileURL(p),
-		Banners: []string{message},
-		Save:    save,
-		Text:    s.content,
-		Base:    s.base,
-		View:    s.view,
-		Buffer:  bufferUnsaved,
+		Path:     p.String(),
+		URL:      fileURL(p),
+		Banners:  []string{message},
+		Readonly: !save,
+		Save:     save,
+		Text:     s.content,
+		Base:     s.base,
+		View:     s.view,
+		Buffer:   bufferUnsaved,
 	}
 }
 
 // staleView is editor-stale: cur, the file as it is on disk now, holding the
 // user's submitted text instead of cur's, so a second Save overwrites it
-// (design §5.4).
+// (design §5.4). When cur is no longer editable, a second Save would only be
+// refused, so the form keeps the text readonly, for copying, with no Save
+// button, as the editor shows any file that isn't editable.
 func staleView(p workspace.Path, cur editor.OpenFile, s submission) editorView {
 	v := newEditorView(p, cur)
 	v.Unshown = ""
@@ -130,8 +135,9 @@ type submission struct {
 }
 
 // notFound is the 404 of a file path, the same whatever the reason, so no
-// distinction leaks (design §4.2). err is a sentinel, never an error that
-// names the path.
+// distinction leaks (design §4.2). err never names the path: it is a
+// sentinel, or ParsePath's error, which never repeats its input. ErrorPage
+// shows only the status's text, and the Site doesn't record a RequestError.
 func notFound(err error) error {
 	return &hypermedia.RequestError{Status: http.StatusNotFound, Param: "path", Err: err}
 }
@@ -244,7 +250,7 @@ func (u *ui) saveError(w http.ResponseWriter, r *http.Request, p workspace.Path,
 	switch ref.Reason {
 	case editor.Stale:
 		if ref.Current == nil {
-			return err
+			return u.fail(w, r, err)
 		}
 		return render(w, u.tmpl, http.StatusConflict, "editor-stale", staleView(p, *ref.Current, s))
 	case editor.ViewChanged:
