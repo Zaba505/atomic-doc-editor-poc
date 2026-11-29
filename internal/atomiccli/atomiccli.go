@@ -51,4 +51,8 @@ var (
 	// ErrOutputLimit is returned when a program wrote more than the runner
 	// keeps on stdout or stderr.
 	ErrOutputLimit = errors.New("atomiccli: output limit exceeded")
+
+	// ErrNotFound is returned by [LookPath] when no directory on the PATH it
+	// was given holds an executable of that name.
+	ErrNotFound = errors.New("atomiccli: atomic not found on PATH")
 )
