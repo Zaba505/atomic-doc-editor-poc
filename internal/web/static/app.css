@@ -142,6 +142,101 @@ body {
   padding: 0.75rem 1rem;
 }
 
+#editor .editor {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  height: 100%;
+}
+
+#editor .editor-header {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 1rem;
+  align-items: baseline;
+}
+
+#editor .path {
+  font-family: ui-monospace, monospace;
+  font-weight: 600;
+}
+
+#editor .code {
+  font-family: ui-monospace, monospace;
+  font-weight: 600;
+  color: #8a5300;
+}
+
+#editor .eol,
+#editor .bom,
+#editor .state {
+  font-size: 0.9em;
+  color: #555;
+}
+
+#editor .banner,
+#editor .stale,
+#editor .unshown {
+  margin: 0;
+  padding: 0.4rem 0.75rem;
+  border: 1px solid #e8d48a;
+  border-radius: 4px;
+  background: #fff4ce;
+}
+
+#editor .stale {
+  border-color: #e0a3a3;
+  background: #fdecec;
+}
+
+#editor .editor-form {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 0.5rem;
+  min-height: 0;
+}
+
+#editor textarea {
+  flex: 1;
+  min-height: 20rem;
+  width: 100%;
+  padding: 0.5rem;
+  font-family: ui-monospace, monospace;
+  font-size: 0.95em;
+  resize: vertical;
+}
+
+#editor textarea[readonly] {
+  background: #f2f2f4;
+}
+
+/* The Save button comes first, so hx-disabled-elt="find button" disables
+   it during a save; it is shown last. */
+#editor .editor-actions {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+}
+
+#editor .editor-actions .save {
+  order: 3;
+}
+
+#editor .editor-actions .reload {
+  order: 2;
+  margin-left: auto;
+}
+
+#editor .unsaved {
+  order: 1;
+  color: #8a5300;
+}
+
+#editor .unsaved[hidden] {
+  display: none;
+}
+
 #changes {
   grid-area: changes;
   border-top: 1px solid #d0d0d5;

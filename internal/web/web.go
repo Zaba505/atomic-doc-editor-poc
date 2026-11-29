@@ -24,6 +24,7 @@ import (
 	"github.com/z5labs/humus/hypermedia"
 
 	"github.com/Zaba505/atomic-doc-editor-poc/internal/editor"
+	"github.com/Zaba505/atomic-doc-editor-poc/internal/workspace"
 )
 
 // files holds the templates and the static directory. StaticFiles serves
@@ -68,6 +69,8 @@ const htmxConfig = `{"allowEval":false,"includeIndicatorStyles":false,"historyCa
 // only the methods its routes use.
 type Editor interface {
 	Tree(ctx context.Context) (editor.TreeView, error)
+	Open(ctx context.Context, p workspace.Path) (editor.OpenFile, error)
+	Save(ctx context.Context, req editor.SaveRequest) (editor.OpenFile, error)
 }
 
 // Options are New's dependencies and the run's display labels. Every field is
@@ -127,6 +130,8 @@ func New(s *humus.Setup, o Options) (http.Handler, error) {
 	}
 	site, err := hypermedia.NewSite(s, ErrorPage, []hypermedia.Route{
 		hypermedia.NewRoute(http.MethodGet, Home, ui.home),
+		hypermedia.NewRoute(http.MethodGet, File, ui.file),
+		hypermedia.NewRoute(http.MethodPut, File, ui.save),
 		hypermedia.NewRoute(http.MethodGet, TreePath, ui.tree),
 		hypermedia.NewRoute(http.MethodGet, Static, serveStatic(StaticFiles())),
 	})
@@ -154,7 +159,7 @@ func parseTemplates() (*template.Template, error) {
 // ui serves the routes. Its fields are set once, by New.
 type ui struct {
 	editor       Editor
-	maxFileBytes int64 // the routes of #22 refuse larger files
+	maxFileBytes int64 // PUT /files refuses larger text
 	project      string
 	workDir      string
 	warnings     []string
@@ -169,6 +174,7 @@ type pageView struct {
 	WorkDir    string
 	Warnings   []string
 	Tree       treeView
+	Editor     *editorView // the open file, or nil
 }
 
 func (u *ui) page(tree treeView) pageView {

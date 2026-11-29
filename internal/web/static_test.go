@@ -49,6 +49,14 @@ func TestAppJS(t *testing.T) {
 	for _, banned := range []string{"eval(", "new Function", "setTimeout(\"", "setTimeout('", "setInterval(\"", "setInterval('"} {
 		require.NotContains(t, src, banned)
 	}
+	// B's tracking and its guards (design §5.3). B never leaves the page,
+	// so the script makes no request of its own.
+	for _, want := range []string{`"input"`, `"htmx:afterSwap"`, `"data-buffer"`, `"htmx:confirm"`, `detail.verb === "put"`, "evt.preventDefault()", "window.confirm(", "detail.issueRequest(true)", `"beforeunload"`, "evt.metaKey", ".requestSubmit("} {
+		require.Contains(t, src, want)
+	}
+	for _, banned := range []string{"fetch(", "XMLHttpRequest", "sendBeacon", "localStorage", "sessionStorage", "htmx.ajax"} {
+		require.NotContains(t, src, banned)
+	}
 }
 
 func TestStaticRoute(t *testing.T) {
