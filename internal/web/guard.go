@@ -148,25 +148,29 @@ type session struct {
 }
 
 func (s session) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if r.Method == http.MethodGet {
-		if rest, ok := s.exchange(r.URL.RawQuery); ok {
-			s.redirect(w, r, rest)
-			return
-		}
+	rest, tokens, found := splitToken(r.URL.RawQuery)
+	if r.Method == http.MethodGet && len(tokens) == 1 && subtle.ConstantTimeCompare(tokens[0], s.token) == 1 {
+		s.redirect(w, r, rest)
+		return
 	}
 	if !s.hasCookie(r) {
 		setSecurityHeaders(w.Header())
 		errorPage(w, r, &hypermedia.RequestError{Status: http.StatusForbidden, Err: errNoSession})
 		return
 	}
+	if found {
+		// A token the exchange declined goes no further, so nothing inside
+		// can record it with the URL.
+		r = withQuery(r, rest)
+	}
 	s.next.ServeHTTP(w, r)
 }
 
-// exchange reports whether query carries exactly one token value and it is
-// the run's token, and returns query without it.
-func (s session) exchange(query string) (rest string, ok bool) {
+// splitToken returns query without its token keys, the decoded values of
+// those keys, and whether it had any. A value that doesn't unescape counts
+// as a key with no value that matches.
+func splitToken(query string) (rest string, tokens [][]byte, found bool) {
 	var kept []string
-	var tokens [][]byte
 	for piece := range strings.SplitSeq(query, "&") {
 		if piece == "" {
 			continue
@@ -176,16 +180,28 @@ func (s session) exchange(query string) (rest string, ok bool) {
 			kept = append(kept, piece)
 			continue
 		}
+		found = true
 		v, err := url.QueryUnescape(value)
 		if err != nil {
-			return "", false
+			v = ""
 		}
 		tokens = append(tokens, []byte(v))
 	}
-	if len(tokens) != 1 || subtle.ConstantTimeCompare(tokens[0], s.token) != 1 {
-		return "", false
+	return strings.Join(kept, "&"), tokens, found
+}
+
+// withQuery is a shallow copy of r whose URL and RequestURI carry query.
+func withQuery(r *http.Request, query string) *http.Request {
+	r2 := new(http.Request)
+	*r2 = *r
+	u := *r.URL
+	u.RawQuery = query
+	u.ForceQuery = false
+	r2.URL = &u
+	if r.RequestURI != "" {
+		r2.RequestURI = u.RequestURI()
 	}
-	return strings.Join(kept, "&"), true
+	return r2
 }
 
 // redirect sets the session cookie and answers 303 to r's path with query.
