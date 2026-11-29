@@ -31,6 +31,8 @@ type Repo interface {
 	IdentityByName(ctx context.Context, name string) (repo.Identity, error)
 	Tracked(ctx context.Context, path string) (bool, error)
 	Record(ctx context.Context, req repo.RecordRequest) (repo.Change, error)
+	SwitchView(ctx context.Context, name string) error
+	CreateView(ctx context.Context, name, from string) error
 }
 
 // Files is what the editor needs of the working copy's files.
