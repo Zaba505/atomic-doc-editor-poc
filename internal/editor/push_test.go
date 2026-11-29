@@ -476,13 +476,14 @@ func TestPushAtomicRefusals(t *testing.T) {
 func TestPushFailures(t *testing.T) {
 	t.Parallel()
 	cases := map[string]error{
-		"RemoteNotConfigured": &repo.Error{Op: "push", Kind: repo.RemoteNotConfigured, Message: "no remote " + originURL, Exit: 1},
-		"Internal":            &repo.Error{Op: "push", Kind: repo.Internal, Message: "alice " + originURL, Exit: 1},
-		"Panic":               &repo.Error{Op: "push", Kind: repo.Panic, Exit: 101},
-		"InvalidArgument":     &repo.Error{Op: "push", Kind: repo.InvalidArgument, Exit: 2},
-		"CLIMissing":          &repo.Error{Op: "push", Kind: repo.CLIMissing, Exit: -1},
-		"ErrSchema":           fmt.Errorf("push output: %w", repo.ErrSchema),
-		"not a repo.Error":    errors.New("pushing alice to " + originURL + " broke"),
+		"RemoteNotConfigured":           &repo.Error{Op: "push", Kind: repo.RemoteNotConfigured, Message: "no remote " + originURL, Exit: 1},
+		"Internal":                      &repo.Error{Op: "push", Kind: repo.Internal, Message: "alice " + originURL, Exit: 1},
+		"Panic":                         &repo.Error{Op: "push", Kind: repo.Panic, Exit: 101},
+		"InvalidArgument":               &repo.Error{Op: "push", Kind: repo.InvalidArgument, Exit: 2},
+		"CLIMissing":                    &repo.Error{Op: "push", Kind: repo.CLIMissing, Exit: -1},
+		"ErrSchema":                     fmt.Errorf("push output: %w", repo.ErrSchema),
+		"ErrSchema in a refusal's Kind": &repo.Error{Op: "push", Kind: repo.PushUnverified, Exit: 0, Err: repo.ErrSchema},
+		"not a repo.Error":              errors.New("pushing alice to " + originURL + " broke"),
 	}
 	for name, boom := range cases {
 		t.Run(name, func(t *testing.T) {

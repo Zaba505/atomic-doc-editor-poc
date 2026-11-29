@@ -171,26 +171,31 @@ func (s *Service) runPush(req repo.PushRequest) (repo.PushResult, error) {
 // Push read, for the refusal's Entries, and name the effective identity's
 // name, for the Auth message.
 func (s *Service) pushError(err error, st repo.Status, name string) error {
+	// Output atomic printed that the editor can't read is a failure, whatever
+	// Kind carries it.
 	var re *repo.Error
-	if !errors.As(err, &re) {
+	if !errors.As(err, &re) || errors.Is(err, repo.ErrSchema) {
 		return redact("push", "atomic", err)
 	}
-	ref := &Refusal{Atomic: re}
+	refusal := func(reason Reason, message string) *Refusal {
+		return &Refusal{Reason: reason, Message: message, Atomic: re}
+	}
+	var ref *Refusal
 	switch re.Kind {
 	case repo.Diverged:
-		ref.Reason, ref.Message = Diverged, divergedMessage
+		ref = refusal(Diverged, divergedMessage)
 	case repo.RemoteRejected:
-		ref.Reason, ref.Message = RemoteRejected, remoteRejectedMessage
+		ref = refusal(RemoteRejected, remoteRejectedMessage)
 	case repo.Auth, repo.IdentityMissing:
-		ref.Reason, ref.Message = Auth, authMessage(name)
+		ref = refusal(Auth, authMessage(name))
 	case repo.RemoteNotFound:
-		ref.Reason, ref.Message = RemoteNotFound, remoteNotFoundMessage
+		ref = refusal(RemoteNotFound, remoteNotFoundMessage)
 	case repo.Offline, repo.Timeout:
-		ref.Reason, ref.Message = Offline, offlineMessage
+		ref = refusal(Offline, offlineMessage)
 	case repo.PushUnverified, repo.Conflict:
-		ref.Reason, ref.Message = PushFailed, pushFailedMessage
+		ref = refusal(PushFailed, pushFailedMessage)
 	case repo.Locked:
-		ref.Reason, ref.Message = Locked, lockedMessage
+		ref = lockedRefusal(re)
 	default:
 		return redact("push", "atomic", err)
 	}

@@ -202,9 +202,14 @@ const lockedMessage = "another atomic command is using this working copy (a term
 func repoError(op string, err error) error {
 	var re *repo.Error
 	if errors.As(err, &re) && re.Kind == repo.Locked {
-		return &Refusal{Reason: Locked, Message: lockedMessage, Atomic: re}
+		return lockedRefusal(re)
 	}
 	return fmt.Errorf("editor: %s: %w", op, err)
+}
+
+// lockedRefusal is the Locked *Refusal for atomic's Locked error re.
+func lockedRefusal(re *repo.Error) *Refusal {
+	return &Refusal{Reason: Locked, Message: lockedMessage, Atomic: re}
 }
 
 // checkView refuses a form rendered on another view than the current one
