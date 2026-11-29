@@ -152,6 +152,14 @@ func TestBusy(t *testing.T) {
 			_, err := s.Tree(context.Background())
 			return err
 		},
+		"Overview": func(s *editor.Service, _ workspace.Path) error {
+			_, err := s.Overview(context.Background(), false)
+			return err
+		},
+		"Changes": func(s *editor.Service, _ workspace.Path) error {
+			_, err := s.Changes(context.Background())
+			return err
+		},
 	}
 	for second, run := range seconds {
 		t.Run(second, func(t *testing.T) {
@@ -313,4 +321,49 @@ func TestReleaseOnEveryPath(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, start, time.Now(), "no call waited for the semaphore")
 	})
+}
+
+func TestOverviewAndChangesHoldTheSemaphore(t *testing.T) {
+	t.Parallel()
+	firsts := map[string]func(s *editor.Service) error{
+		"overview": func(s *editor.Service) error {
+			_, err := s.Overview(context.Background(), false)
+			return err
+		},
+		"changes": func(s *editor.Service) error {
+			_, err := s.Changes(context.Background())
+			return err
+		},
+	}
+	for op, first := range firsts {
+		t.Run(op, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				unblock := make(chan struct{})
+				r := &fakeRepo{
+					statuses: []statusResult{{st: status("dev")}},
+					onStatus: func(_ context.Context, n int) {
+						if n == 0 {
+							<-unblock
+						}
+					},
+				}
+				s := newService(t, config(r, &fakeFiles{}))
+
+				done := make(chan error, 1)
+				go func() { done <- first(s) }()
+				synctest.Wait()
+
+				_, err := s.Tree(context.Background())
+				ref := asRefusal(t, err)
+				require.Equal(t, editor.Busy, ref.Reason)
+				require.Equal(t, "busy with "+op+"; try again", ref.Message)
+
+				close(unblock)
+				require.NoError(t, <-done)
+				_, err = s.Tree(context.Background())
+				require.NoError(t, err, "the semaphore was released")
+			})
+		})
+	}
 }
