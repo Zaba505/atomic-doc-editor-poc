@@ -1,0 +1,375 @@
+package web_test
+
+import (
+	"context"
+	"errors"
+	"html"
+	"net/http"
+	"net/http/httptest"
+	"regexp"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+	"github.com/z5labs/humus"
+	"github.com/z5labs/humus/hypermedia"
+	"github.com/z5labs/humus/telemetry"
+
+	"github.com/Zaba505/atomic-doc-editor-poc/internal/editor"
+	"github.com/Zaba505/atomic-doc-editor-poc/internal/web"
+	"github.com/Zaba505/atomic-doc-editor-poc/internal/workspace"
+)
+
+// The service is the Editor the program wires in.
+var _ web.Editor = (*editor.Service)(nil)
+
+// fakeEditor answers Tree with a fixed view or error, and records each call
+// under a mutex.
+type fakeEditor struct {
+	tree editor.TreeView
+	err  error
+
+	mu    sync.Mutex
+	calls int
+}
+
+func (f *fakeEditor) Tree(context.Context) (editor.TreeView, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls++
+	return f.tree, f.err
+}
+
+func (f *fakeEditor) treeCalls() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.calls
+}
+
+func setup() *humus.Setup {
+	return &humus.Setup{Telemetry: telemetry.Noop()}
+}
+
+func options(e web.Editor) web.Options {
+	return web.Options{
+		Editor:       e,
+		MaxFileBytes: 1 << 20,
+		Project:      "https://tenant.atomic.storage/workspaces/ws/projects/p",
+		WorkDir:      "/home/u/work",
+		Warnings:     []string{"atomic 0.23.0 is untested; <b>expect</b> trouble"},
+	}
+}
+
+func mustPath(t *testing.T, s string) workspace.Path {
+	t.Helper()
+	p, err := workspace.ParsePath(s)
+	require.NoError(t, err)
+	return p
+}
+
+// sampleTree is a small working copy: a root file, a directory with a file
+// whose name needs escaping, and badges.
+func sampleTree(t *testing.T) editor.TreeView {
+	t.Helper()
+	return editor.TreeView{Entries: []editor.TreeEntry{
+		{Path: mustPath(t, "README.md"), Badge: "M"},
+		{Path: mustPath(t, "docs"), Dir: true},
+		{Path: mustPath(t, "docs/a b#1.md"), Badge: "?"},
+		{Path: mustPath(t, "docs/c.md"), Badge: "C"},
+		{Path: mustPath(t, "docs/d.md"), Badge: "A"},
+		{Path: mustPath(t, "docs/t.md"), Badge: "T"},
+		{Path: mustPath(t, "docs/p.md"), Badge: "P"},
+		{Path: mustPath(t, "LICENSE")},
+	}}
+}
+
+func newSite(t *testing.T, e web.Editor) http.Handler {
+	t.Helper()
+	h, err := web.New(setup(), options(e))
+	require.NoError(t, err)
+	return h
+}
+
+// serve sends one request through h, with headers, and returns the response.
+func serve(t *testing.T, h http.Handler, method, target string, headers map[string]string) *httptest.ResponseRecorder {
+	t.Helper()
+	r := httptest.NewRequestWithContext(t.Context(), method, target, nil)
+	for k, v := range headers {
+		r.Header.Set(k, v)
+	}
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	return w
+}
+
+var htmx = map[string]string{"HX-Request": "true"}
+
+func isFullPage(body string) bool {
+	return strings.Contains(body, "<html") && strings.Contains(body, `<body hx-history="false">`)
+}
+
+func TestNew(t *testing.T) {
+	t.Parallel()
+
+	t.Run("reports every problem at once", func(t *testing.T) {
+		t.Parallel()
+		h, err := web.New(nil, web.Options{MaxFileBytes: -1})
+		require.Nil(t, h)
+		require.ErrorIs(t, err, web.ErrNoSetup)
+		require.ErrorIs(t, err, web.ErrInvalidOptions)
+		for _, want := range []string{"Setup is nil", "Options.Editor", "Options.MaxFileBytes", "Options.Project", "Options.WorkDir"} {
+			require.Contains(t, err.Error(), want)
+		}
+	})
+
+	t.Run("a zero MaxFileBytes is refused", func(t *testing.T) {
+		t.Parallel()
+		o := options(&fakeEditor{})
+		o.MaxFileBytes = 0
+		_, err := web.New(setup(), o)
+		require.ErrorIs(t, err, web.ErrInvalidOptions)
+		require.Contains(t, err.Error(), "MaxFileBytes")
+		require.NotContains(t, err.Error(), "Editor")
+	})
+
+	t.Run("Warnings may be empty", func(t *testing.T) {
+		t.Parallel()
+		o := options(&fakeEditor{})
+		o.Warnings = nil
+		h, err := web.New(setup(), o)
+		require.NoError(t, err)
+		require.NotNil(t, h)
+	})
+}
+
+func TestPaths(t *testing.T) {
+	t.Parallel()
+	cases := map[string]hypermedia.Path{
+		"/":                 web.Home,
+		"/files/{path...}":  web.File,
+		"/tree":             web.TreePath,
+		"/changes":          web.Changes,
+		"/views":            web.Views,
+		"/views/current":    web.CurrentView,
+		"/push":             web.Push,
+		"/static/{file...}": web.Static,
+	}
+	for want, p := range cases {
+		require.Equal(t, want, p.String())
+	}
+	require.Equal(t, "/files/docs/a%20b%231.md", web.File.URL(hypermedia.Arg(web.FilePath, "docs/a b#1.md")).String())
+	require.Equal(t, "/views?all=true", web.Views.URL().With(web.AllViews, true).String())
+	require.Equal(t, "/?switched=main&closed=a.md", web.Home.URL().With(web.Switched, "main").With(web.Closed, "a.md").String())
+}
+
+func TestFragmentRule(t *testing.T) {
+	t.Parallel()
+	ed := &fakeEditor{tree: sampleTree(t)}
+	h := newSite(t, ed)
+
+	cases := []struct {
+		name     string
+		target   string
+		headers  map[string]string
+		fragment bool
+	}{
+		{"tree with htmx", "/tree", htmx, true},
+		{"tree without htmx", "/tree", nil, false},
+		{"tree restoring history", "/tree", map[string]string{"HX-Request": "true", "HX-History-Restore-Request": "true"}, false},
+		{"home with htmx", "/", htmx, false},
+		{"home without htmx", "/", nil, false},
+	}
+	for _, c := range cases {
+		w := serve(t, h, http.MethodGet, c.target, c.headers)
+		require.Equal(t, http.StatusOK, w.Code, c.name)
+		require.Equal(t, "text/html; charset=utf-8", w.Header().Get("Content-Type"), c.name)
+		require.Contains(t, w.Header().Values("Vary"), "HX-Request", c.name)
+		body := w.Body.String()
+		if c.fragment {
+			require.False(t, isFullPage(body), c.name)
+			require.True(t, strings.HasPrefix(body, `<nav id="tree"`), c.name)
+		} else {
+			require.True(t, isFullPage(body), c.name)
+			require.Contains(t, body, `id="tree"`, c.name)
+		}
+	}
+	require.Equal(t, len(cases), ed.treeCalls())
+
+	// GET /tree without htmx is the same full page as GET /.
+	require.Equal(t, serve(t, h, http.MethodGet, "/", nil).Body.String(), serve(t, h, http.MethodGet, "/tree", nil).Body.String())
+}
+
+func TestWrongMethods(t *testing.T) {
+	t.Parallel()
+	h := newSite(t, &fakeEditor{})
+	for _, c := range []struct{ method, target string }{
+		{http.MethodPost, "/tree"},
+		{http.MethodDelete, "/"},
+	} {
+		w := serve(t, h, c.method, c.target, nil)
+		require.Equal(t, http.StatusMethodNotAllowed, w.Code, c.method+" "+c.target)
+		require.Equal(t, "GET, HEAD", w.Header().Get("Allow"), c.method+" "+c.target)
+	}
+}
+
+func TestUnservedPaths(t *testing.T) {
+	t.Parallel()
+	h := newSite(t, &fakeEditor{})
+	// The file routes arrive with #22; until then they are a 404 like any
+	// other path no route serves.
+	for _, target := range []string{"/files/README.md", "/changes", "/nope"} {
+		w := serve(t, h, http.MethodGet, target, nil)
+		require.Equal(t, http.StatusNotFound, w.Code, target)
+	}
+}
+
+// fileLink matches one file link of the tree, capturing its attributes.
+var fileLink = regexp.MustCompile(`<a class="file" ([^>]*)>([^<]*)</a>`)
+
+func TestTree(t *testing.T) {
+	t.Parallel()
+	tv := sampleTree(t)
+	tv.Truncated = true
+	h := newSite(t, &fakeEditor{tree: tv})
+	body := serve(t, h, http.MethodGet, "/tree", htmx).Body.String()
+
+	t.Run("the root carries its trigger", func(t *testing.T) {
+		require.True(t, strings.HasPrefix(body, `<nav id="tree" hx-get="/tree" hx-trigger="tree-changed from:body" hx-swap="outerHTML"`))
+	})
+
+	t.Run("file links", func(t *testing.T) {
+		links := fileLink.FindAllStringSubmatch(body, -1)
+		require.Len(t, links, 7)
+		var found bool
+		for _, l := range links {
+			attrs := l[1]
+			require.Contains(t, attrs, `hx-target="#editor"`)
+			require.Contains(t, attrs, `hx-swap="innerHTML"`)
+			require.Contains(t, attrs, `hx-replace-url="true"`)
+			if l[2] == "a b#1.md" {
+				found = true
+				require.Contains(t, attrs, `href="/files/docs/a%20b%231.md"`)
+				require.Contains(t, attrs, `hx-get="/files/docs/a%20b%231.md"`)
+			}
+		}
+		require.True(t, found)
+		require.NotContains(t, body, "hx-push-url")
+	})
+
+	t.Run("directories are labels, not links", func(t *testing.T) {
+		require.Contains(t, body, `<span class="dir" title="docs">docs/</span>`)
+		require.NotContains(t, body, `href="/files/docs"`)
+		require.NotContains(t, body, `href="/files/docs/"`)
+	})
+
+	t.Run("badges", func(t *testing.T) {
+		for _, b := range []string{"M", "?", "C", "A", "T", "P"} {
+			require.Regexp(t, `<span class="badge" title="[^"]+">`+regexp.QuoteMeta(b)+`</span>`, body)
+		}
+		require.Equal(t, 6, strings.Count(body, `class="badge"`))
+	})
+
+	t.Run("a truncated listing shows the notice", func(t *testing.T) {
+		require.Contains(t, body, `class="notice"`)
+		require.Contains(t, body, "incomplete")
+	})
+
+	t.Run("a complete listing shows no notice", func(t *testing.T) {
+		h := newSite(t, &fakeEditor{tree: sampleTree(t)})
+		body := serve(t, h, http.MethodGet, "/tree", htmx).Body.String()
+		require.NotContains(t, body, `class="notice"`)
+	})
+
+	t.Run("an empty working copy", func(t *testing.T) {
+		h := newSite(t, &fakeEditor{})
+		body := serve(t, h, http.MethodGet, "/tree", htmx).Body.String()
+		require.Contains(t, body, "No files.")
+	})
+}
+
+var (
+	htmxConfigMeta = regexp.MustCompile(`<meta name="htmx-config" content="([^"]*)">`)
+	scriptTag      = regexp.MustCompile(`<script\b[^>]*>`)
+	inlineAttr     = regexp.MustCompile(`(?i)\s(style|on[a-z]+)\s*=`)
+)
+
+func TestLayout(t *testing.T) {
+	t.Parallel()
+	h := newSite(t, &fakeEditor{tree: sampleTree(t)})
+	body := serve(t, h, http.MethodGet, "/", nil).Body.String()
+
+	m := htmxConfigMeta.FindStringSubmatch(body)
+	require.NotNil(t, m)
+	require.Equal(t, `{"allowEval":false,"includeIndicatorStyles":false,"historyCacheSize":0,"responseHandling":[{"code":"204","swap":false},{"code":"[23]..","swap":true},{"code":"409","swap":true},{"code":"422","swap":true},{"code":"[45]..","swap":true,"error":true}]}`, html.UnescapeString(m[1]))
+
+	require.Contains(t, body, `<body hx-history="false">`)
+	require.Contains(t, body, `<script src="/static/htmx.min.js">`)
+	require.Contains(t, body, `<script src="/static/app.js" defer>`)
+	require.Contains(t, body, `<link rel="stylesheet" href="/static/app.css">`)
+
+	require.Contains(t, body, "https://tenant.atomic.storage/workspaces/ws/projects/p")
+	require.Contains(t, body, "/home/u/work")
+	require.Contains(t, body, `<div id="banner"><p class="warning">atomic 0.23.0 is untested; &lt;b&gt;expect&lt;/b&gt; trouble</p></div>`)
+	require.NotContains(t, body, "<b>")
+	require.Contains(t, body, `<div id="flash" aria-live="polite"></div>`)
+	require.Contains(t, body, `<nav id="tree"`)
+	require.Regexp(t, `<section id="editor"><p class="hint">[^<]*open[^<]*</p></section>`, body)
+	require.Contains(t, body, `<section id="changes"></section>`)
+	require.Contains(t, body, `<div id="dialog"></div>`)
+
+	require.NotContains(t, body, "<style")
+	for _, tag := range scriptTag.FindAllString(body, -1) {
+		require.Contains(t, tag, " src=", tag)
+	}
+	require.Len(t, scriptTag.FindAllString(body, -1), 2)
+	require.Nil(t, inlineAttr.FindAllString(body, -1))
+}
+
+func TestTreeRefusal(t *testing.T) {
+	t.Parallel()
+	for _, reason := range []editor.Reason{editor.Busy, editor.Locked} {
+		ref := &editor.Refusal{Reason: reason, Message: "busy with record; try again"}
+		h := newSite(t, &fakeEditor{err: ref})
+
+		t.Run(reason.String()+" for htmx", func(t *testing.T) {
+			w := serve(t, h, http.MethodGet, "/tree", htmx)
+			require.Equal(t, http.StatusServiceUnavailable, w.Code)
+			require.Equal(t, "#flash", w.Header().Get("HX-Retarget"))
+			require.Equal(t, "innerHTML", w.Header().Get("HX-Reswap"))
+			require.Contains(t, w.Header().Values("Vary"), "HX-Request")
+			body := w.Body.String()
+			require.Contains(t, body, "busy with record; try again")
+			require.NotContains(t, body, "<html")
+		})
+
+		t.Run(reason.String()+" without htmx", func(t *testing.T) {
+			for _, target := range []string{"/", "/tree"} {
+				w := serve(t, h, http.MethodGet, target, nil)
+				require.Equal(t, http.StatusServiceUnavailable, w.Code)
+				require.Empty(t, w.Header().Get("HX-Retarget"))
+				body := w.Body.String()
+				require.Contains(t, body, "<html")
+				require.Contains(t, body, "busy with record; try again")
+				require.Contains(t, body, `href="/"`)
+			}
+		})
+	}
+
+	t.Run("another refusal goes to the ErrorPage", func(t *testing.T) {
+		h := newSite(t, &fakeEditor{err: &editor.Refusal{Reason: editor.ViewChanged, Message: "secret message"}})
+		w := serve(t, h, http.MethodGet, "/tree", htmx)
+		require.Equal(t, http.StatusInternalServerError, w.Code)
+		require.Equal(t, "#flash", w.Header().Get("HX-Retarget"))
+		require.NotContains(t, w.Body.String(), "secret message")
+	})
+
+	t.Run("a plain error goes to the ErrorPage", func(t *testing.T) {
+		h := newSite(t, &fakeEditor{err: errors.New("disk on fire")})
+		w := serve(t, h, http.MethodGet, "/", nil)
+		require.Equal(t, http.StatusInternalServerError, w.Code)
+		require.Contains(t, w.Body.String(), "this is likely an editor bug; see the server log")
+		require.NotContains(t, w.Body.String(), "disk on fire")
+		require.Contains(t, w.Header().Values("Vary"), "HX-Request")
+	})
+}

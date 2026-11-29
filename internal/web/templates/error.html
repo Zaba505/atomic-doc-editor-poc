@@ -1,0 +1,40 @@
+{{define "error-page" -}}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{.Title}} · atomic-doc-editor</title>
+<link rel="stylesheet" href="{{static "app.css"}}">
+</head>
+<body class="error-page">
+<main id="error">
+<h1>{{.Title}}</h1>
+{{template "error-body" .}}
+<p><a href="{{.HomeURL}}">Back to the editor</a></p>
+</main>
+</body>
+</html>
+{{end}}
+
+{{define "flash-error" -}}
+<div class="flash flash-error" role="alert">
+<p class="title">{{.Title}}</p>
+{{template "error-body" .}}
+</div>
+{{- end}}
+
+{{define "error-body" -}}
+{{with .Message}}<p class="message">{{.}}</p>{{end}}
+{{- with .Atomic}}{{template "atomic-error" .}}{{end}}
+{{- with .Note}}<p class="note">{{.}}</p>{{end}}
+{{- end}}
+
+{{define "atomic-error" -}}
+<div class="atomic-error">
+<p class="message">{{.Message}}</p>
+{{- with .Stages}}<ul class="stages">{{range .}}<li>{{.}}</li>{{end}}</ul>{{end}}
+{{- with .Hint}}<p class="hint">Hint: {{.}}</p>{{end}}
+{{- with .Note}}<p class="note">{{.}}</p>{{end}}
+</div>
+{{- end}}

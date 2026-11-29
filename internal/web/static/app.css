@@ -1,0 +1,175 @@
+/* The regions of the single-page layout (design §5.2). */
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  height: 100%;
+}
+
+body {
+  display: grid;
+  grid-template-rows: auto auto auto 1fr auto;
+  font-family: system-ui, sans-serif;
+  font-size: 15px;
+  line-height: 1.4;
+  color: #1d1d1f;
+  background: #fafafa;
+}
+
+#header {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 1rem;
+  align-items: baseline;
+  padding: 0.5rem 1rem;
+  border-bottom: 1px solid #d0d0d5;
+  background: #fff;
+}
+
+#header .brand {
+  font-weight: 600;
+  color: inherit;
+  text-decoration: none;
+}
+
+#header .project,
+#header .workdir {
+  font-family: ui-monospace, monospace;
+  font-size: 0.9em;
+  color: #555;
+}
+
+#banner:empty,
+#flash:empty,
+#dialog:empty {
+  display: none;
+}
+
+#banner .warning {
+  margin: 0;
+  padding: 0.4rem 1rem;
+  background: #fff4ce;
+  border-bottom: 1px solid #e8d48a;
+}
+
+#flash {
+  padding: 0.4rem 1rem;
+}
+
+.flash-error {
+  padding: 0.5rem 0.75rem;
+  border: 1px solid #e0a3a3;
+  border-radius: 4px;
+  background: #fdecec;
+}
+
+.flash-error .title {
+  margin: 0;
+  font-weight: 600;
+}
+
+#main {
+  display: grid;
+  grid-template-columns: minmax(12rem, 20rem) 1fr;
+  grid-template-rows: 1fr auto;
+  grid-template-areas:
+    "tree editor"
+    "tree changes";
+  min-height: 0;
+}
+
+#tree {
+  grid-area: tree;
+  overflow: auto;
+  padding: 0.5rem;
+  border-right: 1px solid #d0d0d5;
+  background: #fff;
+}
+
+#tree ul {
+  list-style: none;
+  margin: 0;
+  padding-left: 1rem;
+}
+
+#tree > ul {
+  padding-left: 0;
+}
+
+#tree .dir {
+  color: #555;
+}
+
+#tree .file {
+  color: #0b57d0;
+  text-decoration: none;
+}
+
+#tree .file:hover {
+  text-decoration: underline;
+}
+
+#tree .badge {
+  display: inline-block;
+  min-width: 1.2em;
+  margin-left: 0.4em;
+  font-family: ui-monospace, monospace;
+  font-size: 0.85em;
+  font-weight: 600;
+  text-align: center;
+  color: #8a5300;
+}
+
+#tree .notice {
+  margin: 0 0 0.5rem;
+  padding: 0.3rem 0.5rem;
+  background: #fff4ce;
+  font-size: 0.9em;
+}
+
+#editor {
+  grid-area: editor;
+  overflow: auto;
+  padding: 0.75rem 1rem;
+}
+
+#changes {
+  grid-area: changes;
+  border-top: 1px solid #d0d0d5;
+}
+
+#changes:not(:empty) {
+  padding: 0.75rem 1rem;
+}
+
+#dialog {
+  padding: 0.75rem 1rem;
+  border-top: 1px solid #d0d0d5;
+  background: #fff;
+}
+
+.hint,
+.note {
+  color: #555;
+}
+
+.atomic-error .stages {
+  margin: 0.25rem 0;
+  padding-left: 1.25rem;
+}
+
+.error-page {
+  display: block;
+}
+
+#error {
+  max-width: 40rem;
+  margin: 3rem auto;
+  padding: 0 1rem;
+}

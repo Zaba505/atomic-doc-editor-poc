@@ -1,0 +1,19 @@
+{{define "tree" -}}
+<nav id="tree" hx-get="{{.URL}}" hx-trigger="tree-changed from:body" hx-swap="outerHTML" aria-label="Files">
+{{- if .Truncated}}<p class="notice">This tree is incomplete: the working copy has more entries than the editor lists.</p>{{end}}
+{{- with .Nodes}}{{template "tree-nodes" .}}{{else}}<p class="hint">No files.</p>{{end -}}
+</nav>
+{{- end}}
+
+{{define "tree-nodes" -}}
+<ul>
+{{- range .}}
+<li>
+{{- if .Dir}}<span class="dir" title="{{.Path}}">{{.Name}}/</span>
+{{- else}}<a class="file" href="{{.URL}}" hx-get="{{.URL}}" hx-target="#editor" hx-swap="innerHTML" hx-replace-url="true" title="{{.Path}}">{{.Name}}</a>{{end}}
+{{- if .Badge}} <span class="badge" title="{{.BadgeTitle}}">{{.Badge}}</span>{{end}}
+{{- with .Children}}{{template "tree-nodes" .}}{{end -}}
+</li>
+{{- end}}
+</ul>
+{{- end}}
