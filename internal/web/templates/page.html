@@ -21,7 +21,7 @@
 <main id="main">
 {{template "tree" .Tree}}
 <section id="editor">{{with .Editor}}{{template "editor" .}}{{else}}<p class="hint">Choose a file in the tree to open it.</p>{{end}}</section>
-<section id="changes"></section>
+{{template "changes" .Changes}}
 </main>
 <div id="dialog"></div>
 </body>

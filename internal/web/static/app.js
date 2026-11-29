@@ -4,7 +4,8 @@
 //
 // It owns B, the buffer state of the open file (design §5.3): "saved" or
 // "unsaved". B lives only here and is never sent to the server. The page
-// works without this file; it adds the unsaved-changes guards and Ctrl+S.
+// works without this file; it adds the unsaved-changes guards, the open
+// file's checkbox in #changes, and Ctrl+S.
 "use strict";
 
 (function () {
@@ -15,8 +16,8 @@
     return document.getElementById("editor");
   }
 
-  // setBuffer sets B and shows the unsaved-changes indicator while it is
-  // unsaved.
+  // setBuffer sets B, shows the unsaved-changes indicator while it is
+  // unsaved, and makes the open file's checkbox follow it.
   function setBuffer(state) {
     buffer = state === "unsaved" ? "unsaved" : "saved";
     const panel = editorPanel();
@@ -24,11 +25,59 @@
     if (indicator) {
       indicator.hidden = buffer !== "unsaved";
     }
+    syncOpenBox();
+  }
+
+  // openPath is the open file's path, from the editor's #open-path, or ""
+  // when no file is open.
+  function openPath() {
+    const input = document.getElementById("open-path");
+    return input instanceof HTMLInputElement ? input.value : "";
+  }
+
+  // syncOpenBox makes the open file's checkbox in #changes follow B: while
+  // B is saved it is enabled and checked; while B is unsaved it is
+  // unchecked, disabled and labelled "save first", so a record can't take
+  // the file without the edits on screen. Any other box this disabled, for
+  // a file that is no longer open, is enabled again.
+  function syncOpenBox() {
+    const changes = document.getElementById("changes");
+    if (!changes) {
+      return;
+    }
+    const open = openPath();
+    changes.querySelectorAll('input[type="checkbox"][name="path"]').forEach(function (box) {
+      const isOpen = open !== "" && box.value === open;
+      const unsaved = isOpen && buffer === "unsaved";
+      if (isOpen) {
+        box.checked = !unsaved;
+      }
+      box.disabled = unsaved;
+      const entry = box.closest("li");
+      if (!entry) {
+        return;
+      }
+      let note = entry.querySelector(".save-first");
+      if (unsaved && !note) {
+        note = document.createElement("span");
+        note.className = "save-first";
+        note.textContent = "save first";
+        entry.appendChild(note);
+      } else if (!unsaved && note) {
+        note.remove();
+      }
+    });
   }
 
   // isEditorTarget reports whether el is #editor.
   function isEditorTarget(el) {
     return el instanceof Element && el.id === "editor";
+  }
+
+  // isChangesTarget reports whether el is #changes. An outerHTML swap
+  // replaces it, so el may be the element that was swapped out.
+  function isChangesTarget(el) {
+    return el instanceof Element && el.id === "changes";
   }
 
   // Typing in the open file's textarea makes B unsaved.
@@ -39,9 +88,65 @@
     }
   });
 
+  // The panel reloads itself on changes-changed, such as after a save, and
+  // the server's fresh panel holds no message and no ticked box. So a
+  // reload keeps what the user had typed and ticked: kept is taken just
+  // before the swap and put back just after. A record's own answer (a POST)
+  // isn't a reload: its panel is the server's to fill.
+  let kept = null;
+
+  function isReload(detail) {
+    return isChangesTarget(detail.target) && detail.requestConfig && detail.requestConfig.verb === "get";
+  }
+
+  document.addEventListener("htmx:beforeSwap", function (evt) {
+    kept = null;
+    if (!isReload(evt.detail)) {
+      return;
+    }
+    const changes = document.getElementById("changes");
+    if (!changes) {
+      return;
+    }
+    const message = changes.querySelector('input[name="message"]');
+    const ticked = [];
+    changes.querySelectorAll('input[type="checkbox"][name="path"]').forEach(function (box) {
+      if (box.checked) {
+        ticked.push(box.value);
+      }
+    });
+    kept = { message: message ? message.value : "", ticked: ticked };
+  });
+
+  function restoreKept() {
+    const changes = document.getElementById("changes");
+    if (!kept || !changes) {
+      kept = null;
+      return;
+    }
+    const message = changes.querySelector('input[name="message"]');
+    if (message && message.value === "") {
+      message.value = kept.message;
+    }
+    const ticked = kept.ticked;
+    changes.querySelectorAll('input[type="checkbox"][name="path"]').forEach(function (box) {
+      if (ticked.indexOf(box.value) !== -1) {
+        box.checked = true;
+      }
+    });
+    kept = null;
+  }
+
   // After a swap into #editor, B is what the new fragment says: saved for
   // the disk content, unsaved for a 409 or 422 that kept the user's text.
+  // After a swap into #changes, a reload keeps what the user had entered,
+  // and the open file's box follows B again.
   document.addEventListener("htmx:afterSwap", function (evt) {
+    if (isChangesTarget(evt.detail.target)) {
+      restoreKept();
+      syncOpenBox();
+      return;
+    }
     if (!isEditorTarget(evt.detail.target)) {
       return;
     }
@@ -118,4 +223,8 @@
       form.requestSubmit(save);
     }
   });
+
+  // On page load, the open file's box follows B, which a full page renders
+  // saved.
+  syncOpenBox();
 })();

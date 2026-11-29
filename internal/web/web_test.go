@@ -25,7 +25,7 @@ import (
 // The service is the Editor the program wires in.
 var _ web.Editor = (*editor.Service)(nil)
 
-// fakeEditor answers Tree, Open and Save with fixed results, and records
+// fakeEditor answers each Editor method with fixed results, and records
 // each call under a mutex.
 type fakeEditor struct {
 	tree editor.TreeView
@@ -36,10 +36,17 @@ type fakeEditor struct {
 	saved   editor.OpenFile
 	saveErr error
 
-	mu        sync.Mutex
-	calls     int
-	opened    []workspace.Path
-	saveCalls []editor.SaveRequest
+	changes    editor.ChangesView
+	changesErr error
+	recorded   editor.Recorded
+	recordErr  error
+
+	mu          sync.Mutex
+	calls       int
+	opened      []workspace.Path
+	saveCalls   []editor.SaveRequest
+	changeCalls int
+	recordCalls []editor.RecordRequest
 }
 
 func (f *fakeEditor) Tree(context.Context) (editor.TreeView, error) {
@@ -61,6 +68,32 @@ func (f *fakeEditor) Save(_ context.Context, req editor.SaveRequest) (editor.Ope
 	defer f.mu.Unlock()
 	f.saveCalls = append(f.saveCalls, req)
 	return f.saved, f.saveErr
+}
+
+func (f *fakeEditor) Changes(context.Context) (editor.ChangesView, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.changeCalls++
+	return f.changes, f.changesErr
+}
+
+func (f *fakeEditor) Record(_ context.Context, req editor.RecordRequest) (editor.Recorded, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.recordCalls = append(f.recordCalls, req)
+	return f.recorded, f.recordErr
+}
+
+func (f *fakeEditor) changesCalls() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.changeCalls
+}
+
+func (f *fakeEditor) records() []editor.RecordRequest {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.recordCalls)
 }
 
 func (f *fakeEditor) treeCalls() int {
@@ -289,7 +322,7 @@ func TestWrongMethods(t *testing.T) {
 func TestUnservedPaths(t *testing.T) {
 	t.Parallel()
 	h := newSite(t, &fakeEditor{})
-	for _, target := range []string{"/changes", "/nope"} {
+	for _, target := range []string{"/views", "/nope"} {
 		w := serve(t, h, http.MethodGet, target, nil)
 		require.Equal(t, http.StatusNotFound, w.Code, target)
 	}
@@ -388,7 +421,8 @@ func TestLayout(t *testing.T) {
 	require.Contains(t, body, `<div id="flash" aria-live="polite"></div>`)
 	require.Contains(t, body, `<nav id="tree"`)
 	require.Regexp(t, `<section id="editor"><p class="hint">[^<]*open[^<]*</p></section>`, body)
-	require.Contains(t, body, `<section id="changes"></section>`)
+	require.Contains(t, body, `<section id="changes" hx-get="/changes"`)
+	require.Equal(t, 1, strings.Count(body, `id="changes"`))
 	require.Contains(t, body, `<div id="dialog"></div>`)
 
 	require.NotContains(t, body, "<style")

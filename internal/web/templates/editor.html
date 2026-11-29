@@ -1,6 +1,7 @@
 {{define "editor" -}}
 <div class="editor" data-buffer="{{.Buffer}}">
 {{template "editor-header" .}}
+{{template "open-path" .}}
 {{- template "editor-banners" .}}
 {{- if .Unshown}}
 <p class="unshown">{{.Unshown}}</p>
@@ -13,6 +14,7 @@
 {{define "editor-stale" -}}
 <div class="editor editor-stale" data-buffer="{{.Buffer}}">
 {{template "editor-header" .}}
+{{template "open-path" .}}
 <p class="stale" role="alert">{{.Path}} changed on disk since you opened it.</p>
 {{- template "editor-banners" .}}
 {{template "editor-form" .}}
@@ -28,6 +30,10 @@
 {{- with .EOL}} <span class="eol" title="line endings">{{.}}</span>{{end}}
 {{- with .BOM}} <span class="bom" title="encoding">{{.}}</span>{{end}}
 </div>
+{{- end}}
+
+{{define "open-path" -}}
+<input type="hidden" id="open-path" name="open" value="{{.Path}}">
 {{- end}}
 
 {{define "editor-banners" -}}

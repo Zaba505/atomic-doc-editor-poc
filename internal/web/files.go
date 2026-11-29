@@ -186,12 +186,10 @@ func (u *ui) file(w http.ResponseWriter, r *http.Request) error {
 	if isFragment(r) {
 		return render(w, u.tmpl, http.StatusOK, "editor", view)
 	}
-	tv, err := u.editor.Tree(r.Context())
+	page, err := u.fullPage(r, &view)
 	if err != nil {
 		return u.fail(w, r, err)
 	}
-	page := u.page(newTreeView(tv))
-	page.Editor = &view
 	return render(w, u.tmpl, http.StatusOK, "page", page)
 }
 

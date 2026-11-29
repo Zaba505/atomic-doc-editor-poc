@@ -71,6 +71,8 @@ type Editor interface {
 	Tree(ctx context.Context) (editor.TreeView, error)
 	Open(ctx context.Context, p workspace.Path) (editor.OpenFile, error)
 	Save(ctx context.Context, req editor.SaveRequest) (editor.OpenFile, error)
+	Changes(ctx context.Context) (editor.ChangesView, error)
+	Record(ctx context.Context, req editor.RecordRequest) (editor.Recorded, error)
 }
 
 // Options are New's dependencies and the run's display labels. Every field is
@@ -133,6 +135,8 @@ func New(s *humus.Setup, o Options) (http.Handler, error) {
 		hypermedia.NewRoute(http.MethodGet, File, ui.file),
 		hypermedia.NewRoute(http.MethodPut, File, ui.save),
 		hypermedia.NewRoute(http.MethodGet, TreePath, ui.tree),
+		hypermedia.NewRoute(http.MethodGet, Changes, ui.changes),
+		hypermedia.NewRoute(http.MethodPost, Changes, ui.record),
 		hypermedia.NewRoute(http.MethodGet, Static, serveStatic(StaticFiles())),
 	})
 	if err != nil {
@@ -175,9 +179,10 @@ type pageView struct {
 	Warnings   []string
 	Tree       treeView
 	Editor     *editorView // the open file, or nil
+	Changes    changesView
 }
 
-func (u *ui) page(tree treeView) pageView {
+func (u *ui) page(tree treeView, changes changesView) pageView {
 	return pageView{
 		HTMXConfig: htmxConfig,
 		HomeURL:    Home.URL().String(),
@@ -185,29 +190,50 @@ func (u *ui) page(tree treeView) pageView {
 		WorkDir:    u.workDir,
 		Warnings:   u.warnings,
 		Tree:       tree,
+		Changes:    changes,
 	}
 }
 
-// home serves GET /: always the full page.
+// home serves GET /: always the full page, with no file open.
 func (u *ui) home(w http.ResponseWriter, r *http.Request) error {
-	tv, err := u.editor.Tree(r.Context())
+	page, err := u.fullPage(r, nil)
 	if err != nil {
 		return u.fail(w, r, err)
 	}
-	return render(w, u.tmpl, http.StatusOK, "page", u.page(newTreeView(tv)))
+	return render(w, u.tmpl, http.StatusOK, "page", page)
+}
+
+// fullPage is the full page with open as the open file, or with no file
+// open when open is nil. The changes panel ticks the open file's box
+// when it is recordable (#23's planner note): only this full page knows F.
+func (u *ui) fullPage(r *http.Request, open *editorView) (pageView, error) {
+	tv, err := u.editor.Tree(r.Context())
+	if err != nil {
+		return pageView{}, err
+	}
+	cv, err := u.editor.Changes(r.Context())
+	if err != nil {
+		return pageView{}, err
+	}
+	var checked []string
+	if open != nil {
+		checked = []string{open.Path}
+	}
+	page := u.page(newTreeView(tv), newChangesView(cv, checked, ""))
+	page.Editor = open
+	return page, nil
 }
 
 // tree serves GET /tree: the tree fragment for htmx, the full page otherwise.
 func (u *ui) tree(w http.ResponseWriter, r *http.Request) error {
+	if !isFragment(r) {
+		return u.home(w, r)
+	}
 	tv, err := u.editor.Tree(r.Context())
 	if err != nil {
 		return u.fail(w, r, err)
 	}
-	view := newTreeView(tv)
-	if isFragment(r) {
-		return render(w, u.tmpl, http.StatusOK, "tree", view)
-	}
-	return render(w, u.tmpl, http.StatusOK, "page", u.page(view))
+	return render(w, u.tmpl, http.StatusOK, "tree", newTreeView(tv))
 }
 
 // fail answers a Busy or Locked editor.Refusal with a 503 that carries its
