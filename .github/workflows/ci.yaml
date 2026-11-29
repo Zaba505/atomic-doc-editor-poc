@@ -1,0 +1,48 @@
+name: CI
+
+# This workflow runs the verify list, the commands every change must pass
+# before it is pushed. The same list has three other copies:
+#
+#   - the Before you push section of CLAUDE.md;
+#   - the Before you push section of .github/copilot-instructions.md;
+#   - the `verify` list in .claude/backlog.json, which the backlog loop runs.
+#
+# Change all four copies together, in the same pull request, and keep the
+# commands in the same order in each.
+#
+# The job's name, `verify`, is the status check a ruleset or branch protection
+# requires. Renaming it breaks that requirement.
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: verify
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: Build
+        run: go build ./...
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Test
+        run: go test -race ./...
+
+      - name: Check formatting
+        run: |
+          gofmt -l .
+          test -z "$(gofmt -l .)"
