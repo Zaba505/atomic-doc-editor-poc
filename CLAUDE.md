@@ -24,8 +24,13 @@ test -z "$(gofmt -l .)"
   `gofmt -l` lists any file; run `gofmt -w .` and check again.
 - Don't push while a check fails. Don't skip, delete or weaken a test to make a
   check pass; fix the code.
+- CI (`.github/workflows/ci.yaml`) runs the same commands on every pull request
+  and on every push to `main`.
 - The backlog loop runs the same commands, from the `verify` list in
-  `.claude/backlog.json`. When you change one list, change the other.
+  `.claude/backlog.json`. The list has four copies: this section,
+  `.github/copilot-instructions.md`, `.claude/backlog.json` and `ci.yaml`. A
+  change to the list is made in all four, in the same order, in the same pull
+  request.
 
 ## Commits and pull requests
 

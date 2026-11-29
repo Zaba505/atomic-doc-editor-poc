@@ -20,6 +20,8 @@ test -z "$(gofmt -l .)"
   `gofmt -l` lists any file; run `gofmt -w .` and check again.
 - Don't push while a check fails. Don't skip, delete or weaken a test to make a
   check pass; fix the code.
+- CI (`.github/workflows/ci.yaml`) runs the same commands on every pull request
+  and on every push to `main`.
 
 ## Commits and pull requests
 
