@@ -34,7 +34,7 @@ func TestPackageBoundary(t *testing.T) {
 		"github.com/Zaba505/atomic-doc-editor-poc/internal/workspace": true,
 	}
 	clock := map[string]bool{"After": true, "AfterFunc": true, "NewTimer": true, "NewTicker": true, "Tick": true, "Sleep": true, "Now": true, "Since": true, "Until": true}
-	later := map[string]bool{"Recorded": true, "Switched": true, "CreatedView": true, "SwitchFailed": true, "Pushed": true}
+	later := map[string]bool{"Switched": true, "CreatedView": true, "SwitchFailed": true, "Pushed": true}
 
 	names, err := fs.Glob(sources, "*.go")
 	require.NoError(t, err)
@@ -115,7 +115,7 @@ func methods[T any]() []string {
 
 func TestInterfaces(t *testing.T) {
 	t.Parallel()
-	require.Equal(t, []string{"IdentityByName", "Status", "Tracked", "Views", "Whoami"}, methods[editor.Repo]())
+	require.Equal(t, []string{"IdentityByName", "Record", "Status", "Tracked", "Views", "Whoami"}, methods[editor.Repo]())
 	require.Equal(t, []string{"List", "Read", "Stat", "Write"}, methods[editor.Files]())
 }
 

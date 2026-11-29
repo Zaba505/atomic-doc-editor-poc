@@ -89,7 +89,7 @@ func (r Reason) String() string {
 type Refusal struct {
 	Reason  Reason
 	Message string      // for the UI; never in Error
-	Entries []Blocker   // the status entries behind a Dirty or NotRecordable refusal, each with advice
+	Entries []Blocker   // the paths behind a Dirty, NotRecordable, EmptyFile or ConflictMarkers refusal, each with advice
 	Atomic  *repo.Error // when atomic itself refused
 	Current *OpenFile   // Stale only: the file as it is on disk now
 }

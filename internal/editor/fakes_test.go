@@ -5,6 +5,7 @@ import (
 	"io/fs"
 	"runtime"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -68,7 +69,8 @@ type statusResult struct {
 // order and repeats the last one; Tracked answers from tracked; Views answers
 // views and viewsErr; Whoami answers whoami and whoamiErr; IdentityByName
 // answers byName and byNameErr, whatever name it is given. onStatus, when
-// set, runs inside each Status call with its context and 0-based index.
+// set, runs inside each Status call with its context and 0-based index, and
+// onRecord, when set, answers each Record call.
 type fakeRepo struct {
 	flight *inflight
 
@@ -83,6 +85,8 @@ type fakeRepo struct {
 	byName     repo.Identity
 	byNameErr  error
 	onStatus   func(ctx context.Context, n int)
+	onRecord   func(ctx context.Context, req repo.RecordRequest) (repo.Change, error)
+	records    []repo.RecordRequest
 	calls      []call
 	nStatus    int
 }
@@ -163,6 +167,32 @@ func (r *fakeRepo) IdentityByName(ctx context.Context, name string) (repo.Identi
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.byName, r.byNameErr
+}
+
+// Record keeps req and answers onRecord, or an empty change when it is nil.
+func (r *fakeRepo) Record(ctx context.Context, req repo.RecordRequest) (repo.Change, error) {
+	r.flight.enter()
+	defer r.flight.exit()
+	r.mu.Lock()
+	r.records = append(r.records, repo.RecordRequest{Identity: req.Identity, Message: req.Message, Paths: slices.Clone(req.Paths)})
+	hook := r.onRecord
+	r.mu.Unlock()
+	var (
+		change repo.Change
+		err    error
+	)
+	if hook != nil {
+		change, err = hook(ctx, req)
+	}
+	r.record(ctx, "Record", strings.Join(req.Paths, ","))
+	return change, err
+}
+
+// Records returns every request Record received, in order.
+func (r *fakeRepo) Records() []repo.RecordRequest {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.records)
 }
 
 // readResult is one answer of fakeFiles.Read.
