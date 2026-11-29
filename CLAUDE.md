@@ -27,8 +27,9 @@ test -z "$(gofmt -l .)"
 - CI (`.github/workflows/ci.yaml`) runs the same commands on every pull request
   and on every push to `main`.
 - The backlog loop runs the same commands, from the `verify` list in
-  `.claude/backlog.json`. The list has four copies: this section,
-  `.github/copilot-instructions.md`, `.claude/backlog.json` and `ci.yaml`. A
+  `.claude/backlog.json`. The list has four copies: this section of
+  `CLAUDE.md`, the same section of `.github/copilot-instructions.md`, the
+  `verify` list in `.claude/backlog.json` and `.github/workflows/ci.yaml`. A
   change to the list is made in all four, in the same order, in the same pull
   request.
 
