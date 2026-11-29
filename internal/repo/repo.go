@@ -1,0 +1,62 @@
+// Package repo is the editor's vocabulary for what atomic tells it: project
+// URLs, view names, the JSON documents atomic prints, and the typed errors an
+// atomic run can end in.
+//
+// This file and its siblings do no I/O. Nothing here starts atomic, reads the
+// disk or touches the network, so every package that consumes these types can
+// be tested against fakes.
+package repo
+
+import (
+	"errors"
+	"time"
+)
+
+var (
+	ErrNoIdentity       = errors.New("repo: no default Atomic identity")
+	ErrIdentityNotFound = errors.New("repo: Atomic identity not found")
+	ErrInvalidViewName  = errors.New("repo: invalid view name")
+	ErrSchema           = errors.New("repo: unexpected atomic output") // schema_version != 1, missing fields, unparsable header
+)
+
+// CloneRequest is one clone of a project into a new working copy.
+type CloneRequest struct {
+	Project        ProjectURL
+	View           string        // DOCEDIT_VIEW
+	Parent, Dir    string        // absolute; Dir must not exist; the command runs in Parent
+	RequestTimeout time.Duration // atomic --timeout, in whole seconds
+}
+
+// RecordRequest is one record of the given paths under an identity.
+type RecordRequest struct {
+	Identity, Message string
+	Paths             []string
+}
+
+// PushRequest is one push of a view to a remote.
+type PushRequest struct {
+	Remote, View, Identity string // Remote is "origin"; View goes to --from-view and --to-view (D21)
+	RequestTimeout         time.Duration
+}
+
+// PushResult is what a successful push reported.
+type PushResult struct {
+	UpToDate bool
+	Summary  string // the "Push complete: …" line from stdout, for display only
+}
+
+// Remote is one configured remote of a working copy.
+type Remote struct {
+	Name    string
+	URL     ProjectURL // from ParseRemoteURL; the raw line is never kept
+	Default bool
+}
+
+// Change is one recorded change.
+type Change struct {
+	Hash, Message string
+	Authors       []Author
+}
+
+// Identity is one Atomic identity on this machine.
+type Identity struct{ Name, Email, ID, Type, Usage string }
