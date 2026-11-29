@@ -125,17 +125,32 @@ func (w *Workspace) Read(p Path) (Document, error) {
 //     equal to the current ones return the current Document unwritten;
 //  6. the bytes are written to a temp file beside p, which is renamed over p.
 //
-// A submitted text that does not encode to text, such as one holding a NUL
-// byte, is ErrNotText. Every refusal writes nothing. On success the returned
-// Document describes the bytes now on disk.
+// A current file over maxFileBytes is ErrTooLarge before it is read, since
+// Read never hands out a base for one. A submitted text that does not encode
+// to text, such as one holding a NUL byte, is ErrNotText. Every refusal
+// writes nothing. On success the returned Document describes the bytes now
+// on disk.
+//
+// Write is not safe to call concurrently for the same file, or alongside
+// SweepTemps: both use the same temp name, and one call's removal of a
+// leftover temp file can remove another's. The caller serialises them, as
+// the editor does under its semaphore (design §4.5).
 func (w *Workspace) Write(p Path, base, text string) (Document, error) {
 	info, err := w.lstatChain(p)
 	if err != nil {
 		return Document{}, err
 	}
+	// Read never opens a file over the limit, so no caller holds a base for
+	// one; refusing it here keeps a large file out of memory.
+	if info.Size() > w.maxFileBytes {
+		return Document{}, fmt.Errorf("%w: larger than %d bytes", ErrTooLarge, w.maxFileBytes)
+	}
 	current, err := w.tree.ReadFile(p.os)
 	if err != nil {
 		return Document{}, treeError("read", err)
+	}
+	if int64(len(current)) > w.maxFileBytes {
+		return Document{}, fmt.Errorf("%w: larger than %d bytes", ErrTooLarge, w.maxFileBytes)
 	}
 	if sum := sha256.Sum256(current); hex.EncodeToString(sum[:]) != base {
 		return Document{}, ErrStale

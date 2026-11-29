@@ -304,7 +304,9 @@ func TestRead(t *testing.T) {
 
 func TestWrite_keepsMode(t *testing.T) {
 	t.Parallel()
-	for _, mode := range []fs.FileMode{0o640, 0o755} {
+	// 0o666 is one the usual umask of 022 would strip on create, so it shows
+	// the temp file's Chmod runs.
+	for _, mode := range []fs.FileMode{0o640, 0o755, 0o666} {
 		root := openRoot(t)
 		put(t, root, "docs/guide.md", "old\n")
 		require.NoError(t, root.Chmod(filepath.FromSlash("docs/guide.md"), mode))
@@ -367,6 +369,7 @@ func TestWrite_refusals(t *testing.T) {
 		{"stale base", "a\n", sha("other\n"), "b\n", 1 << 20, workspace.ErrStale},
 		{"empty base", "a\n", "", "b\n", 1 << 20, workspace.ErrStale},
 		{"too large", "a\n", sha("a\n"), "0123456789\n", 10, workspace.ErrTooLarge},
+		{"current file too large", "0123456789\n", sha("0123456789\n"), "a\n", 10, workspace.ErrTooLarge},
 		{"too large once encoded", "\xEF\xBB\xBFa\r\n", sha("\xEF\xBB\xBFa\r\n"), "abc\ndef\n", 12, workspace.ErrTooLarge},
 		{"mixed line endings", "a\r\nb\n", sha("a\r\nb\n"), "c\n", 1 << 20, workspace.ErrReadOnly},
 		{"binary", "a\x00b", sha("a\x00b"), "c\n", 1 << 20, workspace.ErrNotText},
@@ -610,4 +613,22 @@ func TestSweepTemps(t *testing.T) {
 	removed, err = w.SweepTemps()
 	require.NoError(t, err)
 	require.Empty(t, removed)
+}
+
+func TestWrite_currentTooLargeIsNotRead(t *testing.T) {
+	t.Parallel()
+	root := openRoot(t)
+	put(t, root, "big.txt", "123456789")
+	spy := &spyTree{root: root}
+	w := newWorkspace(t, spy, 8, 100)
+
+	_, err := w.Write(mustPath(t, "big.txt"), sha("123456789"), "x")
+	require.ErrorIs(t, err, workspace.ErrTooLarge)
+	require.False(t, spy.ops()["ReadFile"], "a file over the limit is never read")
+
+	put(t, root, "grows.txt", "12345678")
+	w = newWorkspace(t, &spyTree{root: root, readExtra: []byte("9")}, 8, 100)
+	_, err = w.Write(mustPath(t, "grows.txt"), sha("123456789"), "x")
+	require.ErrorIs(t, err, workspace.ErrTooLarge)
+	require.Equal(t, "12345678", get(t, root, "grows.txt"))
 }

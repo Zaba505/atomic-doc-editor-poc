@@ -104,8 +104,9 @@ func TestPackageBoundary(t *testing.T) {
 	}
 }
 
-// TestNoDirectDiskAccess checks that no non-test file calls os's file API:
-// every disk access goes through the Tree passed to New.
+// TestNoDirectDiskAccess checks that no non-test file calls os's file,
+// directory or working-directory API, or a path/filepath function that reads
+// the disk, so disk access can only go through the Tree passed to New.
 func TestNoDirectDiskAccess(t *testing.T) {
 	t.Parallel()
 	forbidden := map[string]bool{
@@ -113,6 +114,13 @@ func TestNoDirectDiskAccess(t *testing.T) {
 		"Stat": true, "Lstat": true, "Chmod": true, "Rename": true, "Remove": true,
 		"RemoveAll": true, "MkdirAll": true, "OpenRoot": true, "Mkdir": true, "ReadDir": true,
 		"Symlink": true, "Link": true, "Truncate": true, "DirFS": true, "OpenInRoot": true,
+		"CreateTemp": true, "MkdirTemp": true, "Readlink": true, "Chown": true, "Lchown": true,
+		"Chtimes": true, "Getwd": true, "Chdir": true, "NewFile": true, "CopyFS": true,
+	}
+	// path/filepath's functions that touch the disk, rather than the string
+	// helpers this package uses.
+	forbiddenFilepath := map[string]bool{
+		"Walk": true, "WalkDir": true, "Glob": true, "EvalSymlinks": true, "Abs": true,
 	}
 	names, err := fs.Glob(sources, "*.go")
 	require.NoError(t, err)
@@ -125,27 +133,35 @@ func TestNoDirectDiskAccess(t *testing.T) {
 		require.NoError(t, err)
 		f, err := parser.ParseFile(fset, name, src, parser.SkipObjectResolution)
 		require.NoError(t, err)
-		osName := ""
+		banned := map[string]map[string]bool{}
 		for _, imp := range f.Imports {
-			if imp.Path.Value == `"os"` {
-				osName = "os"
-				if imp.Name != nil {
-					osName = imp.Name.Name
-				}
+			var pkg, local string
+			switch imp.Path.Value {
+			case `"os"`:
+				pkg, local = "os", "os"
+			case `"path/filepath"`:
+				pkg, local = "path/filepath", "filepath"
+			default:
+				continue
+			}
+			if imp.Name != nil {
+				local = imp.Name.Name
+			}
+			require.NotEqual(t, ".", local, "%s dot-imports %s", name, pkg)
+			if pkg == "os" {
+				banned[local] = forbidden
+			} else {
+				banned[local] = forbiddenFilepath
 			}
 		}
-		if osName == "" {
-			continue
-		}
-		require.NotEqual(t, ".", osName, "%s dot-imports os", name)
 		ast.Inspect(f, func(n ast.Node) bool {
 			sel, ok := n.(*ast.SelectorExpr)
 			if !ok {
 				return true
 			}
 			id, ok := sel.X.(*ast.Ident)
-			if ok && id.Name == osName {
-				require.False(t, forbidden[sel.Sel.Name], "%s: uses os.%s at %s", name, sel.Sel.Name, fset.Position(sel.Pos()))
+			if ok && banned[id.Name] != nil {
+				require.False(t, banned[id.Name][sel.Sel.Name], "%s: uses %s.%s at %s", name, id.Name, sel.Sel.Name, fset.Position(sel.Pos()))
 			}
 			return true
 		})
