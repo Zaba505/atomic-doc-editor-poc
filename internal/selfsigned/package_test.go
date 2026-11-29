@@ -70,8 +70,11 @@ func TestImports(t *testing.T) {
 }
 
 // TestExports checks that the package exports exactly New, Fingerprint and
-// the three sentinels with their error texts, that those sentinels are its
-// only package-level vars, tests included, and that it has no init function.
+// the three sentinels with their error texts, that those sentinels are the
+// only package-level vars in package selfsigned, its in-package test files
+// included, and that it has no init function. The external selfsigned_test
+// package, this file, is exempt from the var check: //go:embed needs the
+// package-level sources var above, which is never written.
 func TestExports(t *testing.T) {
 	t.Parallel()
 	sentinels := map[string]string{

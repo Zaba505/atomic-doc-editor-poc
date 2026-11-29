@@ -26,9 +26,14 @@ import (
 )
 
 var (
-	ErrNoHosts     = errors.New("selfsigned: no hosts")
+	// ErrNoHosts is returned, unwrapped, when New is given no hosts.
+	ErrNoHosts = errors.New("selfsigned: no hosts")
+	// ErrInvalidHost is returned wrapped, with the offending host quoted, so
+	// match it with errors.Is.
 	ErrInvalidHost = errors.New("selfsigned: host is neither an IP address nor a DNS name")
-	ErrZeroSerial  = errors.New("selfsigned: zero serial number")
+	// ErrZeroSerial is returned, unwrapped, when the 16 serial-number bytes
+	// read from random are all zero.
+	ErrZeroSerial = errors.New("selfsigned: zero serial number")
 )
 
 const (
