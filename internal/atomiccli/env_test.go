@@ -150,7 +150,7 @@ func TestChildEnv(t *testing.T) {
 			want: withFixed("HOME=/home/u", "LANG="),
 		},
 		{
-			name: "sorted by key, not by the whole string",
+			name: "copied keys interleave with the fixed keys",
 			env:  map[string]string{"HOME": "/home/u", "NO_PROXY": "a", "NO_COLOR": "0"},
 			want: []string{
 				"ATOMIC_DB_LOCK_WAIT_MS=10000",
@@ -248,18 +248,23 @@ func (fi fakeInfo) ModTime() time.Time { return time.Time{} }
 func (fi fakeInfo) IsDir() bool        { return fi.mode.IsDir() }
 func (fi fakeInfo) Sys() any           { return nil }
 
-// fakeStat is a map-backed stat. A path with no mode entry but an err entry
-// returns that error; a path with neither is fs.ErrNotExist.
+// fakeStat is a map-backed stat. A path in errs returns that error, a path in
+// nilInfo returns (nil, nil), a path in modes returns a FileInfo with that
+// mode, and any other path is fs.ErrNotExist.
 type fakeStat struct {
-	modes map[string]fs.FileMode
-	errs  map[string]error
-	asked []string
+	modes   map[string]fs.FileMode
+	errs    map[string]error
+	nilInfo map[string]bool
+	asked   []string
 }
 
 func (f *fakeStat) stat(name string) (fs.FileInfo, error) {
 	f.asked = append(f.asked, name)
 	if err, ok := f.errs[name]; ok {
 		return nil, err
+	}
+	if f.nilInfo[name] {
+		return nil, nil
 	}
 	if m, ok := f.modes[name]; ok {
 		return fakeInfo{mode: m}, nil
@@ -274,6 +279,7 @@ func TestLookPath(t *testing.T) {
 		pathList  string
 		modes     map[string]fs.FileMode
 		errs      map[string]error
+		nilInfo   map[string]bool
 		want      string
 		wantAsked []string
 	}{
@@ -355,11 +361,19 @@ func TestLookPath(t *testing.T) {
 			want:      "/b/atomic",
 			wantAsked: []string{"/a/atomic", "/b/atomic"},
 		},
+		{
+			name:      "nil FileInfo without an error is skipped",
+			pathList:  "/a:/b",
+			modes:     map[string]fs.FileMode{"/b/atomic": 0o755},
+			nilInfo:   map[string]bool{"/a/atomic": true},
+			want:      "/b/atomic",
+			wantAsked: []string{"/a/atomic", "/b/atomic"},
+		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			f := &fakeStat{modes: tc.modes, errs: tc.errs}
+			f := &fakeStat{modes: tc.modes, errs: tc.errs, nilInfo: tc.nilInfo}
 			got, err := atomiccli.LookPath(tc.pathList, "atomic", f.stat)
 			require.NoError(t, err)
 			require.Equal(t, tc.want, got)

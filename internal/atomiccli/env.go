@@ -112,13 +112,12 @@ func lookup(env bedrock.Environment, key string) (string, bool, error) {
 // An entry that is not absolute, such as "", "." or "bin", is skipped without
 // calling stat. For each absolute directory, stat is called on
 // filepath.Join(dir, name), and the first result that is a regular file with
-// at least one execute bit is returned. A stat error, a directory or a file
-// with no execute bit moves on to the next entry.
+// at least one execute bit is returned. A stat error, a nil FileInfo, a
+// directory or a file with no execute bit moves on to the next entry.
 //
 // When nothing matches, the error wraps [ErrNotFound] and holds pathList
-// verbatim. An
-// empty name, a name containing "/", or a nil stat is [ErrInvalidCmd], and
-// stat is never called.
+// verbatim. An empty name, a name containing "/", or a nil stat is
+// [ErrInvalidCmd], and stat is never called.
 func LookPath(pathList, name string, stat func(string) (fs.FileInfo, error)) (string, error) {
 	switch {
 	case name == "":
@@ -135,7 +134,7 @@ func LookPath(pathList, name string, stat func(string) (fs.FileInfo, error)) (st
 		}
 		p := filepath.Join(dir, name)
 		fi, err := stat(p)
-		if err != nil {
+		if err != nil || fi == nil {
 			continue
 		}
 		if fi.Mode().IsRegular() && fi.Mode().Perm()&0o111 != 0 {
