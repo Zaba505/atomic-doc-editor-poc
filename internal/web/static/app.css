@@ -12,9 +12,11 @@ body {
   height: 100%;
 }
 
+/* A column: #main takes the height the other regions leave, whichever of
+   #banner, #flash and #dialog are showing. */
 body {
-  display: grid;
-  grid-template-rows: auto auto auto 1fr auto;
+  display: flex;
+  flex-direction: column;
   font-family: system-ui, sans-serif;
   font-size: 15px;
   line-height: 1.4;
@@ -75,6 +77,7 @@ body {
 }
 
 #main {
+  flex: 1;
   display: grid;
   grid-template-columns: minmax(12rem, 20rem) 1fr;
   grid-template-rows: 1fr auto;

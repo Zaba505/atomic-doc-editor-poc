@@ -17,9 +17,18 @@ import (
 // errorPage calls web.ErrorPage directly, as the Site would.
 func errorPage(t *testing.T, err error, hx bool) *httptest.ResponseRecorder {
 	t.Helper()
-	r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/files/secret.md", nil)
 	if hx {
-		r.Header.Set("HX-Request", "true")
+		return errorPageWith(t, err, map[string]string{"HX-Request": "true"})
+	}
+	return errorPageWith(t, err, nil)
+}
+
+// errorPageWith calls web.ErrorPage with a request carrying headers.
+func errorPageWith(t *testing.T, err error, headers map[string]string) *httptest.ResponseRecorder {
+	t.Helper()
+	r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/files/secret.md", nil)
+	for k, v := range headers {
+		r.Header.Set(k, v)
 	}
 	w := httptest.NewRecorder()
 	require.NoError(t, web.ErrorPage(w, r, err))
@@ -56,6 +65,16 @@ func TestErrorPage(t *testing.T) {
 		require.Contains(t, body, `<a href="/">`)
 		require.NotContains(t, body, "hidden")
 		require.NotContains(t, body, "this is likely an editor bug")
+	})
+
+	t.Run("a history restore gets the full page", func(t *testing.T) {
+		t.Parallel()
+		w := errorPageWith(t, &hypermedia.RequestError{Status: http.StatusNotFound}, map[string]string{"HX-Request": "true", "HX-History-Restore-Request": "true"})
+		require.Equal(t, http.StatusNotFound, w.Code)
+		require.Empty(t, w.Header().Get("HX-Retarget"))
+		require.Empty(t, w.Header().Get("HX-Reswap"))
+		require.Contains(t, w.Header().Values("Vary"), "HX-Request")
+		require.Contains(t, w.Body.String(), "<html")
 	})
 
 	t.Run("a wrapped RequestError keeps its status", func(t *testing.T) {

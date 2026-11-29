@@ -264,10 +264,12 @@ func TestTree(t *testing.T) {
 	})
 
 	t.Run("badges", func(t *testing.T) {
-		for _, b := range []string{"M", "?", "C", "A", "T", "P"} {
-			require.Regexp(t, `<span class="badge" title="[^"]+">`+regexp.QuoteMeta(b)+`</span>`, body)
+		badges := map[string]string{"README.md": "M", "a b#1.md": "?", "c.md": "C", "d.md": "A", "t.md": "T", "p.md": "P"}
+		for name, b := range badges {
+			require.Regexp(t, `>`+regexp.QuoteMeta(name)+`</a> <span class="badge" title="[^"]+">`+regexp.QuoteMeta(b)+`</span>`, body, name)
 		}
-		require.Equal(t, 6, strings.Count(body, `class="badge"`))
+		require.Regexp(t, `>LICENSE</a></li>`, body)
+		require.Equal(t, len(badges), strings.Count(body, `class="badge"`))
 	})
 
 	t.Run("a truncated listing shows the notice", func(t *testing.T) {
@@ -344,8 +346,12 @@ func TestTreeRefusal(t *testing.T) {
 		})
 
 		t.Run(reason.String()+" without htmx", func(t *testing.T) {
-			for _, target := range []string{"/", "/tree"} {
-				w := serve(t, h, http.MethodGet, target, nil)
+			restore := map[string]string{"HX-Request": "true", "HX-History-Restore-Request": "true"}
+			for _, c := range []struct {
+				target  string
+				headers map[string]string
+			}{{"/", nil}, {"/tree", nil}, {"/tree", restore}} {
+				w := serve(t, h, http.MethodGet, c.target, c.headers)
 				require.Equal(t, http.StatusServiceUnavailable, w.Code)
 				require.Empty(t, w.Header().Get("HX-Retarget"))
 				body := w.Body.String()
