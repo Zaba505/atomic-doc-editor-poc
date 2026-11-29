@@ -45,6 +45,8 @@ func TestSwitchFailed(t *testing.T) {
 	var got *repo.Error
 	require.ErrorAs(t, failed, &got)
 	require.Same(t, re, got)
+
+	require.Equal(t, "editor: view switch failed", (&editor.SwitchFailed{}).Error(), "a nil Err doesn't panic")
 }
 
 func TestSwitchViewDirty(t *testing.T) {
@@ -474,6 +476,24 @@ func TestCreateViewSwitchErrors(t *testing.T) {
 		require.False(t, got.Switched)
 		require.Equal(t, editor.ViewChanged, asRefusal(t, got.NotSwitched).Reason)
 		require.Equal(t, []string{"Status", "Views", "CreateView", "Views", "Status"}, r.Ops())
+	})
+
+	t.Run("a failed Status before the switch is that failure in NotSwitched", func(t *testing.T) {
+		t.Parallel()
+		boom := errors.New("status broke")
+		r := createRepo([]statusResult{{st: status("dev")}, {err: boom}, {st: status("dev")}}, 3)
+		s := newService(t, config(r, &fakeFiles{}))
+
+		got, err := s.CreateView(t.Context(), editor.CreateViewRequest{From: "dev", Name: "draft", Switch: true})
+		require.NoError(t, err, "the view exists")
+		require.False(t, got.Switched)
+		require.ErrorIs(t, got.NotSwitched, boom)
+		var ref *editor.Refusal
+		require.False(t, errors.As(got.NotSwitched, &ref), "neither a refusal")
+		var failed *editor.SwitchFailed
+		require.False(t, errors.As(got.NotSwitched, &failed), "nor a *SwitchFailed")
+		require.Equal(t, []string{"Status", "Views", "CreateView", "Views", "Status"}, r.Ops())
+		require.Equal(t, editor.PushStateLocalOnly, infoByName(t, overview(t, s, false).Views, "draft").Push)
 	})
 
 	t.Run("a failed switch is a *SwitchFailed in NotSwitched", func(t *testing.T) {

@@ -36,7 +36,11 @@ type CreatedView struct {
 	Seeded      int  // the new view's change_count, from Views() after the create
 	SeededKnown bool // false when that read failed or didn't list the view
 	Switched    bool
-	NotSwitched error // Switch asked but not done: what SwitchView would have returned
+
+	// NotSwitched is set when Switch was asked for but not done, and holds
+	// what SwitchView would have returned: a *Refusal, a *SwitchFailed, or,
+	// when a read before the switch failed, any other error.
+	NotSwitched error
 }
 
 // SwitchFailed is a switch that atomic failed for a reason the gate didn't
@@ -47,8 +51,14 @@ type SwitchFailed struct {
 	Err     error
 }
 
-// Error returns "editor: view switch failed: " followed by Err's text.
-func (e *SwitchFailed) Error() string { return "editor: view switch failed: " + e.Err.Error() }
+// Error returns "editor: view switch failed: " followed by Err's text, or
+// "editor: view switch failed" when Err is nil.
+func (e *SwitchFailed) Error() string {
+	if e.Err == nil {
+		return "editor: view switch failed"
+	}
+	return "editor: view switch failed: " + e.Err.Error()
+}
 
 // Unwrap returns Err.
 func (e *SwitchFailed) Unwrap() error { return e.Err }
@@ -176,6 +186,9 @@ func (s *Service) switchTo(ctx context.Context, from, to string) error {
 		return err
 	}
 	if len(st.Entries) > 0 {
+		// The refusal must list every entry with the advice the changes
+		// panel gives it, so an entry that can't be classified is a failure
+		// here, as it is in Changes.
 		entries, err := s.blockers(st)
 		if err != nil {
 			return err
@@ -192,6 +205,9 @@ func (s *Service) switchTo(ctx context.Context, from, to string) error {
 		switch re.Kind {
 		case repo.UnrecordedChanges:
 			// A race: something wrote to the working copy after the gate.
+			// Atomic has already refused, so this stays a Dirty refusal;
+			// the entries are best effort, and none when they can't be read
+			// or classified.
 			ref := &Refusal{Reason: Dirty, Message: dirtyMessage, Atomic: re}
 			if st, err := s.status(ctx); err == nil {
 				if entries, err := s.blockers(st); err == nil {
