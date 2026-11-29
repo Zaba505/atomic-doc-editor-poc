@@ -5,6 +5,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"io/fs"
 	"strconv"
 	"strings"
 	"testing"
@@ -12,31 +13,43 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// sources is the pure files of this package, embedded so that the test reads
-// no disk at run time.
+// sources is this package's own Go files, embedded so that the test reads no
+// disk at run time.
 //
-//go:embed path.go codec.go
+//go:embed *.go
 var sources embed.FS
 
-// TestPackageBoundary checks that path.go and codec.go import only the
-// standard library and nothing that does I/O, have no init function, and
-// declare no package-level var besides the three sentinels and the
-// hidden-name table.
+// TestPackageBoundary checks that no non-test file in the package has an init
+// function or declares a package-level var besides the three sentinels and
+// the hidden-name table, and that the pure files, path.go and codec.go, import
+// only the standard library and nothing that does I/O.
 func TestPackageBoundary(t *testing.T) {
 	t.Parallel()
 	forbidden := map[string]bool{"os": true, "os/exec": true, "io/ioutil": true, "net": true, "net/http": true, "syscall": true}
 	sentinels := map[string]bool{"ErrInvalidPath": true, "ErrHidden": true, "ErrNotText": true}
 	tables := map[string]bool{"hiddenNames": true}
 
+	pure := map[string]bool{"path.go": true, "codec.go": true}
+
+	names, err := fs.Glob(sources, "*.go")
+	require.NoError(t, err)
 	fset := token.NewFileSet()
 	foundSentinels := map[string]bool{}
-	for _, name := range []string{"path.go", "codec.go"} {
+	foundPure := map[string]bool{}
+	for _, name := range names {
+		if strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		foundPure[name] = pure[name]
 		src, err := sources.ReadFile(name)
 		require.NoError(t, err)
 		f, err := parser.ParseFile(fset, name, src, parser.SkipObjectResolution)
 		require.NoError(t, err)
 
 		for _, imp := range f.Imports {
+			if !pure[name] {
+				break
+			}
 			path, err := strconv.Unquote(imp.Path.Value)
 			require.NoError(t, err)
 			first, _, _ := strings.Cut(path, "/")
@@ -74,6 +87,9 @@ func TestPackageBoundary(t *testing.T) {
 		}
 	}
 	require.Equal(t, sentinels, foundSentinels)
+	for name := range pure {
+		require.True(t, foundPure[name], "%s is missing", name)
+	}
 }
 
 func isCall(e ast.Expr, pkg, fn string) bool {

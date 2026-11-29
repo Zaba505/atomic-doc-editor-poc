@@ -62,7 +62,7 @@ func TestDecode_base(t *testing.T) {
 	}{
 		{"empty", "", "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", 0},
 		{"one line", "a\n", "87428fc522803d31065e7bce3cf03fe475096631e5e07bbd7a0fde60c4cf25c7", 2},
-		{"bom covers all six bytes", "\xEF\xBB\xBFa\r\n", sha("\xEF\xBB\xBFa\r\n"), 6},
+		{"bom covers all six bytes", "\xEF\xBB\xBFa\r\n", "ea3948106c12d96eaf84d4bb8be214b194c3442acb99a3005251960b0ec2ba63", 6},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
