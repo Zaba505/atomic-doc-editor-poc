@@ -43,6 +43,32 @@ func TestStatus_json(t *testing.T) {
 	}, got)
 }
 
+// TestStatus_json_clean checks the clean tag with its non-zero value, which
+// TestStatus_json's dirty document cannot.
+func TestStatus_json_clean(t *testing.T) {
+	t.Parallel()
+	const doc = `{
+		"schema_version": 1,
+		"repository_root": "/work/docs",
+		"view": "main",
+		"state": "ready",
+		"clean": true,
+		"needs_reindex": false,
+		"stale_index_count": 0,
+		"entries": []
+	}`
+	var got repo.Status
+	require.NoError(t, json.Unmarshal([]byte(doc), &got))
+	require.Equal(t, repo.Status{
+		SchemaVersion:  1,
+		RepositoryRoot: "/work/docs",
+		View:           "main",
+		State:          "ready",
+		Clean:          true,
+		Entries:        []repo.StatusEntry{},
+	}, got)
+}
+
 func TestViewList_json(t *testing.T) {
 	t.Parallel()
 	cases := []struct {

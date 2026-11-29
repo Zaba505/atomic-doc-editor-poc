@@ -22,6 +22,9 @@ func TestParseProjectURL_accepts(t *testing.T) {
 		{"code", "https://tenant.atomic.storage/workspaces/w/projects/p/code", plainURL},
 		{"mixed case keeps path", "HTTPS://Tenant.Atomic.Storage/workspaces/W/projects/P/code", "https://tenant.atomic.storage/workspaces/W/projects/P/code"},
 		{"port kept", "https://Tenant.Atomic.Storage:8443/workspaces/w/projects/p", "https://tenant.atomic.storage:8443/workspaces/w/projects/p/code"},
+		{"empty port dropped", "https://tenant.atomic.storage:/workspaces/w/projects/p", plainURL},
+		{"ipv6 port kept", "https://[::1]:8443/workspaces/w/projects/p", "https://[::1]:8443/workspaces/w/projects/p/code"},
+		{"ipv6 empty port dropped", "https://[::1]:/workspaces/w/projects/p", "https://[::1]/workspaces/w/projects/p/code"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -72,6 +75,8 @@ func TestParseProjectURL_refuses(t *testing.T) {
 		{"http", "http://tenant.atomic.storage/workspaces/w/projects/p", "scheme other than https"},
 		{"no scheme", "tenant.atomic.storage/workspaces/w/projects/p", "does not start with https://"},
 		{"no host", "https:///workspaces/w/projects/p", "has no host"},
+		{"port without host", "https://:8443/workspaces/w/projects/p", "has no host"},
+		{"empty port without host", "https://:/workspaces/w/projects/p", "has no host"},
 		{"user", "https://alice@tenant.atomic.storage/workspaces/w/projects/p/code", "userinfo"},
 		{"user and password", "https://alice:s3cret@tenant.atomic.storage/workspaces/w/projects/p/code", "userinfo"},
 		{"bad escape with password", "https://alice:s3cret@tenant.atomic.storage/workspaces/w/projects/%zz", "userinfo"},
@@ -139,6 +144,7 @@ func TestParseRemoteURL_refuses(t *testing.T) {
 		{"http", "http://user:s3cret@tenant.atomic.storage/workspaces/w/projects/p", "scheme other than https"},
 		{"bad escape with password", "https://alice:s3cret@tenant.atomic.storage/workspaces/w/projects/%zz", "'%' in its path"},
 		{"no host after userinfo", "https://alice:s3cret@/workspaces/w/projects/p", "has no host"},
+		{"port without host after userinfo", "https://alice:s3cret@:8443/workspaces/w/projects/p", "has no host"},
 		{"bad port with password", "https://alice:s3cret@tenant.atomic.storage:x/workspaces/w/projects/p", "not a valid URL"},
 		{"other path with password", "https://alice:s3cret@tenant.atomic.storage/workspaces/w", "path other than"},
 	}

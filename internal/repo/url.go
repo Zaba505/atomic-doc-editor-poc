@@ -125,15 +125,22 @@ func parseURL(s string, strict bool) (ProjectURL, error) {
 	if err != nil {
 		return ProjectURL{}, errors.New("is not a valid URL")
 	}
-	if u.User != nil || u.Host == "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+	if u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
 		return ProjectURL{}, errors.New("is not a valid URL")
 	}
+	// u.Host holds the port too, so ":8443" alone is not a host.
+	if u.Hostname() == "" {
+		return ProjectURL{}, errors.New("has no host")
+	}
+	// An empty port ("host:") names the default port; drop the colon so
+	// that it normalises to the same project as the bare host.
+	host := strings.TrimSuffix(u.Host, ":")
 
 	w, p, err := parseProjectPath(u.Path)
 	if err != nil {
 		return ProjectURL{}, err
 	}
-	return ProjectURL{host: strings.ToLower(u.Host), workspace: w, project: p}, nil
+	return ProjectURL{host: strings.ToLower(host), workspace: w, project: p}, nil
 }
 
 // parseProjectPath splits /workspaces/<w>/projects/<p>[/code].
