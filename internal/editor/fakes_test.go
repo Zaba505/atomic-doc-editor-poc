@@ -72,6 +72,8 @@ type statusResult struct {
 // set, runs inside each Status call with its context and 0-based index, and
 // onRecord, when set, answers each Record call; onSwitch and onCreate, when
 // set, answer each SwitchView and CreateView call, which otherwise succeed.
+// Remotes answers remotes and remotesErr; onPush, when set, answers each Push
+// call, which otherwise succeeds with a zero result.
 type fakeRepo struct {
 	flight *inflight
 
@@ -89,6 +91,10 @@ type fakeRepo struct {
 	onRecord   func(ctx context.Context, req repo.RecordRequest) (repo.Change, error)
 	onSwitch   func(ctx context.Context, name string) error
 	onCreate   func(ctx context.Context, name, from string) error
+	remotes    []repo.Remote
+	remotesErr error
+	onPush     func(ctx context.Context, req repo.PushRequest) (repo.PushResult, error)
+	pushes     []repo.PushRequest
 	records    []repo.RecordRequest
 	calls      []call
 	nStatus    int
@@ -220,6 +226,50 @@ func (r *fakeRepo) CreateView(ctx context.Context, name, from string) error {
 	}
 	r.record(ctx, "CreateView", name+" from "+from)
 	return err
+}
+
+// Remotes answers remotes and remotesErr.
+func (r *fakeRepo) Remotes(ctx context.Context) ([]repo.Remote, error) {
+	r.flight.enter()
+	defer r.flight.exit()
+	r.record(ctx, "Remotes", "")
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.remotes), r.remotesErr
+}
+
+// Push keeps req and answers onPush, or a zero result when it is nil. Its
+// call's Arg is req.View.
+func (r *fakeRepo) Push(ctx context.Context, req repo.PushRequest) (repo.PushResult, error) {
+	r.flight.enter()
+	defer r.flight.exit()
+	r.mu.Lock()
+	r.pushes = append(r.pushes, req)
+	hook := r.onPush
+	r.mu.Unlock()
+	var (
+		res repo.PushResult
+		err error
+	)
+	if hook != nil {
+		res, err = hook(ctx, req)
+	}
+	r.record(ctx, "Push", req.View)
+	return res, err
+}
+
+// Pushes returns every request Push received, in order.
+func (r *fakeRepo) Pushes() []repo.PushRequest {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.pushes)
+}
+
+// setViews replaces what Views answers.
+func (r *fakeRepo) setViews(list repo.ViewList, err error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.views, r.viewsErr = list, err
 }
 
 // Records returns every request Record received, in order.

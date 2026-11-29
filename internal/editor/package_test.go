@@ -26,7 +26,7 @@ var sources embed.FS
 // imports only the standard library, internal/repo and internal/workspace;
 // it has no init function and no package-level var but the compile-time
 // check that *workspace.Workspace is a Files; it names no clock or timer of
-// package time; and it exports none of the names later stories add here.
+// package time.
 func TestPackageBoundary(t *testing.T) {
 	t.Parallel()
 	allowed := map[string]bool{
@@ -34,7 +34,6 @@ func TestPackageBoundary(t *testing.T) {
 		"github.com/Zaba505/atomic-doc-editor-poc/internal/workspace": true,
 	}
 	clock := map[string]bool{"After": true, "AfterFunc": true, "NewTimer": true, "NewTicker": true, "Tick": true, "Sleep": true, "Now": true, "Since": true, "Until": true}
-	later := map[string]bool{"Pushed": true}
 
 	names, err := fs.Glob(sources, "*.go")
 	require.NoError(t, err)
@@ -82,19 +81,15 @@ func TestPackageBoundary(t *testing.T) {
 			switch d := decl.(type) {
 			case *ast.FuncDecl:
 				require.False(t, d.Recv == nil && d.Name.Name == "init", "%s has an init function", name)
-				require.False(t, later[d.Name.Name], "%s declares %s", name, d.Name.Name)
 			case *ast.GenDecl:
 				for _, spec := range d.Specs {
 					switch s := spec.(type) {
 					case *ast.ValueSpec:
 						for _, id := range s.Names {
-							require.False(t, later[id.Name], "%s declares %s", name, id.Name)
 							if d.Tok == token.VAR {
 								require.Equal(t, "_", id.Name, "%s has a package-level var %s", name, id.Name)
 							}
 						}
-					case *ast.TypeSpec:
-						require.False(t, later[s.Name.Name], "%s declares %s", name, s.Name.Name)
 					}
 				}
 			}
@@ -115,7 +110,7 @@ func methods[T any]() []string {
 
 func TestInterfaces(t *testing.T) {
 	t.Parallel()
-	require.Equal(t, []string{"CreateView", "IdentityByName", "Record", "Status", "SwitchView", "Tracked", "Views", "Whoami"}, methods[editor.Repo]())
+	require.Equal(t, []string{"CreateView", "IdentityByName", "Push", "Record", "Remotes", "Status", "SwitchView", "Tracked", "Views", "Whoami"}, methods[editor.Repo]())
 	require.Equal(t, []string{"List", "Read", "Stat", "Write"}, methods[editor.Files]())
 }
 
@@ -131,6 +126,19 @@ func TestViewMethods(t *testing.T) {
 	cr, ok := typ.MethodByName("CreateView")
 	require.True(t, ok)
 	require.Equal(t, "func(context.Context, string, string) error", cr.Type.String())
+}
+
+// TestPushMethods checks that Push and Remotes match *repo.Repo's signatures
+// (§2.3).
+func TestPushMethods(t *testing.T) {
+	t.Parallel()
+	typ := reflect.TypeFor[editor.Repo]()
+	push, ok := typ.MethodByName("Push")
+	require.True(t, ok)
+	require.Equal(t, "func(context.Context, repo.PushRequest) (repo.PushResult, error)", push.Type.String())
+	remotes, ok := typ.MethodByName("Remotes")
+	require.True(t, ok)
+	require.Equal(t, "func(context.Context) ([]repo.Remote, error)", remotes.Type.String())
 }
 
 func TestConfigFields(t *testing.T) {

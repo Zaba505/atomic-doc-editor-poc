@@ -31,6 +31,7 @@ const (
 	RemoteNotFound
 	Offline
 	Locked
+	PushFailed // a push atomic couldn't verify, or that conflicted (§3.8, §7)
 )
 
 // String returns the constant's name, such as "Busy", or "Reason(<n>)" for a
@@ -77,6 +78,8 @@ func (r Reason) String() string {
 		return "Offline"
 	case Locked:
 		return "Locked"
+	case PushFailed:
+		return "PushFailed"
 	}
 	return "Reason(" + strconv.Itoa(int(r)) + ")"
 }
@@ -89,7 +92,7 @@ func (r Reason) String() string {
 type Refusal struct {
 	Reason  Reason
 	Message string      // for the UI; never in Error
-	Entries []Blocker   // the paths behind a Dirty, NotRecordable, EmptyFile or ConflictMarkers refusal, each with advice
+	Entries []Blocker   // the paths behind a Dirty, NotRecordable, EmptyFile or ConflictMarkers refusal, or a push's unrecorded entries, each with advice
 	Atomic  *repo.Error // when atomic itself refused
 	Current *OpenFile   // Stale only: the file as it is on disk now
 }

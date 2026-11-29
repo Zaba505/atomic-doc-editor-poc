@@ -48,17 +48,18 @@ const (
 // (§5.3).
 const conflictMarker = ">>>>>>>"
 
-// recordFailure is a failure of Record. Its Error names only the stage that
-// failed and, when there is one, the *repo.Error's own Error, which holds no
-// message, path or identity; it never includes the text of any other error,
-// because hypermedia logs it (§8.2). Unwrap returns the cause.
-type recordFailure struct {
-	stage string
-	err   error
+// failure is a failure of Record, PushPlan or Push. Its Error names only the
+// operation, the stage that failed and, when there is one, the *repo.Error's
+// own Error, which holds no message, path, identity or URL; it never includes
+// the text of any other error, because hypermedia logs it (§8.2). Unwrap
+// returns the cause.
+type failure struct {
+	op, stage string
+	err       error
 }
 
-func (f *recordFailure) Error() string {
-	s := "editor: record: " + f.stage
+func (f *failure) Error() string {
+	s := "editor: " + f.op + ": " + f.stage
 	var re *repo.Error
 	if errors.As(f.err, &re) {
 		s += ": " + re.Error()
@@ -66,16 +67,16 @@ func (f *recordFailure) Error() string {
 	return s
 }
 
-func (f *recordFailure) Unwrap() error { return f.err }
+func (f *failure) Unwrap() error { return f.err }
 
 // redact returns err unchanged when it is a *Refusal or nil, and otherwise
-// as a recordFailure of stage.
-func redact(stage string, err error) error {
+// as a failure of op at stage.
+func redact(op, stage string, err error) error {
 	var ref *Refusal
 	if err == nil || errors.As(err, &ref) {
 		return err
 	}
-	return &recordFailure{stage: stage, err: err}
+	return &failure{op: op, stage: stage, err: err}
 }
 
 // Record records exactly req.Paths as one Atomic change, signed by the
@@ -97,7 +98,7 @@ func (s *Service) Record(ctx context.Context, req RecordRequest) (Recorded, erro
 
 	st, err := s.status(ctx)
 	if err != nil {
-		return Recorded{}, redact("status", err)
+		return Recorded{}, redact("record", "status", err)
 	}
 	if err := checkView(req.View, st); err != nil {
 		return Recorded{}, err
@@ -110,7 +111,7 @@ func (s *Service) Record(ctx context.Context, req RecordRequest) (Recorded, erro
 
 	id, err := s.effectiveIdentity(ctx)
 	if err != nil {
-		return Recorded{}, redact("identity", err)
+		return Recorded{}, redact("record", "identity", err)
 	}
 	if id == nil {
 		return Recorded{}, &Refusal{Reason: NoIdentity, Message: noIdentityMessage}
@@ -148,7 +149,7 @@ func recordError(err error, name string) error {
 			return &Refusal{Reason: NoIdentity, Message: "the identity " + name + " doesn't exist on this machine", Atomic: re}
 		}
 	}
-	return redact("atomic", repoError("record", err))
+	return redact("record", "atomic", repoError("record", err))
 }
 
 // dedupe returns paths with every repeat after the first removed, in order.
@@ -229,7 +230,7 @@ func (s *Service) checkPath(st repo.Status, p workspace.Path) (Reason, Blocker, 
 	if stateOf(e.Status) != FileUnrecorded {
 		c, err := s.classify(e)
 		if err != nil {
-			return 0, Blocker{}, redact("stat", err)
+			return 0, Blocker{}, redact("record", "stat", err)
 		}
 		b.Advice = c.Advice
 		if b.Advice == "" {
@@ -246,7 +247,7 @@ func (s *Service) checkPath(st repo.Status, p workspace.Path) (Reason, Blocker, 
 		b.Advice = adviceNotRegular
 		return NotRecordable, b, nil
 	case err != nil:
-		return 0, Blocker{}, redact("stat", err)
+		return 0, Blocker{}, redact("record", "stat", err)
 	case !info.Mode().IsRegular():
 		b.Advice = adviceNotRegular
 		return NotRecordable, b, nil
@@ -262,7 +263,7 @@ func (s *Service) checkPath(st repo.Status, p workspace.Path) (Reason, Blocker, 
 		b.Advice = adviceNotRegularText
 		return NotRecordable, b, nil
 	case err != nil:
-		return 0, Blocker{}, redact("read", err)
+		return 0, Blocker{}, redact("record", "read", err)
 	case doc.Size == 0:
 		// Emptied between the Stat and the Read: still D9's hazard.
 		b.Advice = adviceEmpty

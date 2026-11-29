@@ -132,9 +132,9 @@ func TestReason(t *testing.T) {
 		editor.NotRecordable, editor.NothingSelected, editor.EmptyFile, editor.ConflictMarkers,
 		editor.NothingToRecord, editor.NoIdentity, editor.InvalidViewName, editor.ViewExists,
 		editor.ViewNotFound, editor.Diverged, editor.RemoteRejected, editor.Auth,
-		editor.RemoteNotFound, editor.Offline, editor.Locked,
+		editor.RemoteNotFound, editor.Offline, editor.Locked, editor.PushFailed,
 	}
-	require.Len(t, all, 20)
+	require.Len(t, all, 21)
 	seen := map[string]bool{}
 	for i, r := range all {
 		if i > 0 {
