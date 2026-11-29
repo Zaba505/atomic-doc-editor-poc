@@ -1,0 +1,67 @@
+{{define "changes" -}}
+<section id="changes" hx-get="{{.URL}}" hx-trigger="changes-changed from:body" hx-swap="outerHTML">
+{{- if .Entries}}
+<h2 class="changes-title">Unrecorded on view "{{.View}}"</h2>
+{{- if .AddedWarning}}
+<p class="warning">unselected added files will be un-staged</p>
+{{- end}}
+{{- template "changes-problem" .}}
+{{- if .Form}}
+<form class="record-form" hx-post="{{.URL}}" hx-target="#changes" hx-swap="outerHTML" hx-disabled-elt="find button">
+{{template "changes-entries" .Entries}}
+<input type="hidden" name="view" value="{{.View}}">
+<div class="record-actions">
+<label class="message">Message <input type="text" name="message" maxlength="1000" value="{{.Message}}"></label>
+<button type="submit" class="record">Record</button>
+</div>
+</form>
+{{- else}}
+{{template "changes-entries" .Entries}}
+{{- if not (and .Problem .Problem.NoIdentity)}}
+{{template "no-identity"}}
+{{- end}}
+{{- end}}
+{{- else}}
+<p class="hint">No unrecorded changes on view "{{.View}}"</p>
+{{- template "changes-problem" .}}
+{{- end}}
+</section>
+{{- end}}
+
+{{define "changes-entries" -}}
+<ul class="entries">
+{{- range .}}
+<li>
+{{- if .Box}}<label><input type="checkbox" name="path" value="{{.Path}}"{{if .Checked}} checked{{end}}> <span class="path">{{.Path}}</span></label>
+{{- else}}<span class="path">{{.Path}}</span>{{end}}
+{{- with .Code}} <span class="code">{{.}}</span>{{end}}
+{{- with .Advice}} <span class="advice">{{.}}</span>{{end}}
+</li>
+{{- end}}
+</ul>
+{{- end}}
+
+{{define "changes-problem" -}}
+{{with .Problem}}
+<div class="problem" role="alert">
+{{- range .Messages}}
+<p class="message">{{.}}</p>
+{{- end}}
+{{- with .Blockers}}
+<ul class="blockers">
+{{- range .}}
+<li><span class="path">{{.Path}}</span>{{with .Code}} <span class="code">{{.}}</span>{{end}}{{with .Advice}} <span class="advice">{{.}}</span>{{end}}</li>
+{{- end}}
+</ul>
+{{- end}}
+{{- if .NoIdentity}}
+{{template "no-identity"}}
+{{- end}}
+</div>
+{{- end}}
+{{- end}}
+
+{{define "recorded" -}}
+{{template "changes" .Changes}}
+<div id="flash" hx-swap-oob="true"><p class="flash flash-ok" role="status">Recorded {{.Hash}} “{{.Message}}” on view {{.View}} ({{.Files}}) as {{.Identity}}</p></div>
+{{- end}}

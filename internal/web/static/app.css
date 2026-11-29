@@ -271,3 +271,84 @@ body {
   margin: 3rem auto;
   padding: 0 1rem;
 }
+
+/* The changes panel (design §5.2). */
+#changes h2 {
+  margin: 0 0 0.5rem;
+  font-size: 1rem;
+}
+
+#changes .entries,
+#changes .blockers {
+  list-style: none;
+  margin: 0 0 0.5rem;
+  padding: 0;
+}
+
+#changes .path {
+  font-family: ui-monospace, monospace;
+}
+
+#changes .code {
+  font-family: ui-monospace, monospace;
+  font-weight: 600;
+  color: #8a5300;
+}
+
+#changes .advice,
+#changes .save-first {
+  margin-left: 0.5em;
+  font-size: 0.9em;
+  color: #555;
+}
+
+#changes .warning,
+#changes .problem,
+#changes .no-identity {
+  margin: 0 0 0.5rem;
+  padding: 0.4rem 0.75rem;
+  border: 1px solid #e8d48a;
+  border-radius: 4px;
+  background: #fff4ce;
+}
+
+#changes .problem {
+  border-color: #e0a3a3;
+  background: #fdecec;
+}
+
+#changes .problem p {
+  margin: 0;
+}
+
+#changes .record-actions {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+}
+
+#changes .record-actions .message {
+  display: flex;
+  flex: 1;
+  gap: 0.5rem;
+  align-items: center;
+}
+
+#changes .record-actions input[type="text"] {
+  flex: 1;
+}
+
+.flash-ok {
+  margin: 0;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid #9fd3a8;
+  border-radius: 4px;
+  background: #e9f7ec;
+}
+
+#changes .problem .no-identity {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+}
