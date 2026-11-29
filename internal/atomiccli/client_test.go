@@ -17,7 +17,8 @@ const (
 	testDir = "/work/project"
 )
 
-var testEnv = []string{"HOME=/home/u", "NO_COLOR=1"}
+// testEnv returns a fresh environment, so parallel tests never share one slice.
+func testEnv() []string { return []string{"HOME=/home/u", "NO_COLOR=1"} }
 
 // recorder is a recording RunnerFunc that answers every call with res and err.
 type recorder struct {
@@ -37,7 +38,7 @@ func (r *recorder) runner() atomiccli.RunnerFunc {
 
 func newClient(t *testing.T, r atomiccli.Runner) *atomiccli.Client {
 	t.Helper()
-	c, err := atomiccli.NewClient(r, testBin, testEnv)
+	c, err := atomiccli.NewClient(r, testBin, testEnv())
 	require.NoError(t, err)
 	return c
 }
@@ -55,10 +56,10 @@ func TestNewClientRequiresEveryArgument(t *testing.T) {
 		bin string
 		env []string
 	}{
-		"nil runner":   {r: nil, bin: testBin, env: testEnv},
-		"empty bin":    {r: r, bin: "", env: testEnv},
-		"relative bin": {r: r, bin: "bin/atomic", env: testEnv},
-		"bare bin":     {r: r, bin: "atomic", env: testEnv},
+		"nil runner":   {r: nil, bin: testBin, env: testEnv()},
+		"empty bin":    {r: r, bin: "", env: testEnv()},
+		"relative bin": {r: r, bin: "bin/atomic", env: testEnv()},
+		"bare bin":     {r: r, bin: "atomic", env: testEnv()},
 		"nil env":      {r: r, bin: testBin, env: nil},
 	}
 	for name, tc := range cases {
@@ -136,8 +137,8 @@ func TestClientRunBuildsArgv(t *testing.T) {
 			require.Equal(t, atomiccli.Result{}, res)
 
 			require.Len(t, rec.calls, 1)
-			require.Equal(t, atomiccli.Cmd{Path: testBin, Args: tc.want, Dir: testDir, Env: testEnv}, rec.calls[0])
-			require.Equal(t, ctx, rec.ctxs[0])
+			require.Equal(t, atomiccli.Cmd{Path: testBin, Args: tc.want, Dir: testDir, Env: testEnv()}, rec.calls[0])
+			require.Same(t, ctx, rec.ctxs[0])
 		})
 	}
 }
