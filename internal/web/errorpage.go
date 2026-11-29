@@ -49,13 +49,15 @@ func newAtomicErr(e *repo.Error) *atomicErr {
 // rendering):
 //   - a *hypermedia.RequestError keeps its Status and shows only that
 //     status's text, never Err's, so a 404 doesn't tell a hidden path from a
-//     missing one (§4.2);
+//     missing one (§4.2); the session's 403 also tells the user to open the
+//     link printed in the terminal;
 //   - a *repo.Error, wrapped or not, is a 500 that shows atomic's message,
 //     stages and hint, with advice for its Kind;
 //   - anything else is a 500 that shows none of its text.
 //
 // An htmx request gets a fragment retargeted into #flash; any other request
-// gets a full page with a link home. ErrorPage keeps no state, parsing its
+// gets a full page with a link home. Either is sent with
+// Cache-Control: no-store. ErrorPage keeps no state, parsing its
 // templates on each call, and logs nothing: the Site records the error.
 func ErrorPage(w http.ResponseWriter, r *http.Request, err error) error {
 	tmpl, perr := parseTemplates()
@@ -70,6 +72,9 @@ func ErrorPage(w http.ResponseWriter, r *http.Request, err error) error {
 	case errors.As(err, &reqErr):
 		if reqErr.Status >= 400 && reqErr.Status <= 599 {
 			status = reqErr.Status
+		}
+		if errors.Is(reqErr, errNoSession) {
+			view.Message = noSessionMessage
 		}
 	case errors.As(err, &atomic):
 		view.Atomic = newAtomicErr(atomic)

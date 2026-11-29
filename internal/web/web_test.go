@@ -51,9 +51,25 @@ func setup() *humus.Setup {
 	return &humus.Setup{Telemetry: telemetry.Noop()}
 }
 
+// testToken is the fixed session token of every Site the tests build.
+var testToken = []byte("0123456789abcdefghijklmnopqrstuv")
+
+// testPort is the listen port of every Site the tests build.
+const testPort = "8443"
+
+// testHost is the Host header of the requests the editor's own page sends.
+const testHost = "127.0.0.1:" + testPort
+
+// sessionCookie is the session cookie the exchange sets for testToken.
+func sessionCookie() *http.Cookie {
+	return &http.Cookie{Name: "__Host-docedit-" + testPort, Value: web.TokenText(testToken)}
+}
+
 func options(e web.Editor) web.Options {
 	return web.Options{
 		Editor:       e,
+		Port:         testPort,
+		Token:        testToken,
 		MaxFileBytes: 1 << 20,
 		Project:      "https://tenant.atomic.storage/workspaces/ws/projects/p",
 		WorkDir:      "/home/u/work",
@@ -91,15 +107,38 @@ func newSite(t *testing.T, e web.Editor) http.Handler {
 	return h
 }
 
-// serve sends one request through h, with headers, and returns the response.
+// serve sends one request through h, as the editor's own page sends it
+// (see newRequest), with headers set on top, and returns the response.
 func serve(t *testing.T, h http.Handler, method, target string, headers map[string]string) *httptest.ResponseRecorder {
 	t.Helper()
+	return send(t, h, newRequest(t, method, target, headers))
+}
+
+// newRequest is a request as the editor's own page sends it: to testHost,
+// with the session cookie and, unless it is a GET or HEAD, HX-Request: true
+// and Sec-Fetch-Site: same-origin. headers are set on top.
+func newRequest(t *testing.T, method, target string, headers map[string]string) *http.Request {
+	t.Helper()
 	r := httptest.NewRequestWithContext(t.Context(), method, target, nil)
+	r.Host = testHost
+	r.AddCookie(sessionCookie())
+	if method != http.MethodGet && method != http.MethodHead {
+		r.Header.Set("HX-Request", "true")
+		r.Header.Set("Sec-Fetch-Site", "same-origin")
+	}
 	for k, v := range headers {
 		r.Header.Set(k, v)
 	}
+	return r
+}
+
+// send sends r through h and returns the response, which never carries
+// Strict-Transport-Security (design §8.1).
+func send(t *testing.T, h http.Handler, r *http.Request) *httptest.ResponseRecorder {
+	t.Helper()
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, r)
+	require.Empty(t, w.Header().Values("Strict-Transport-Security"), r.Method+" "+r.URL.String())
 	return w
 }
 
@@ -118,7 +157,7 @@ func TestNew(t *testing.T) {
 		require.Nil(t, h)
 		require.ErrorIs(t, err, web.ErrNoSetup)
 		require.ErrorIs(t, err, web.ErrInvalidOptions)
-		for _, want := range []string{"Setup is nil", "Options.Editor", "Options.MaxFileBytes", "Options.Project", "Options.WorkDir"} {
+		for _, want := range []string{"Setup is nil", "Options.Editor", "Options.Port", "Options.Token", "Options.MaxFileBytes", "Options.Project", "Options.WorkDir"} {
 			require.Contains(t, err.Error(), want)
 		}
 	})

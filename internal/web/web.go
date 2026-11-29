@@ -74,14 +74,18 @@ type Editor interface {
 // required except Warnings.
 type Options struct {
 	Editor       Editor
+	Port         string // the configured listen port: the Host allowlist and the cookie name
+	Token        []byte // the per-run session secret, 32 bytes (§8.1)
 	MaxFileBytes int64
 	Project      string // display label: the normalised project URL
 	WorkDir      string
 	Warnings     []string // startup warnings (atomic version, bootstrap, ...)
 }
 
-// New returns the editor's Site. It returns one error naming every problem
-// with s and o, and never substitutes a default for a missing one.
+// New returns the editor's Site, wrapped in design §8.1's middleware: the
+// Host allowlist, the session, cross-origin protection, the body limit, the
+// security headers and the htmx check. It returns one error naming every
+// problem with s and o, and never substitutes a default for a missing one.
 func New(s *humus.Setup, o Options) (http.Handler, error) {
 	var errs []error
 	if s == nil {
@@ -89,6 +93,12 @@ func New(s *humus.Setup, o Options) (http.Handler, error) {
 	}
 	if o.Editor == nil {
 		errs = append(errs, invalid("Editor is nil"))
+	}
+	if !validPort(o.Port) {
+		errs = append(errs, invalid("Port is not a decimal number from 1 to 65535"))
+	}
+	if len(o.Token) != tokenLen {
+		errs = append(errs, invalid(fmt.Sprintf("Token is %d bytes, not %d", len(o.Token), tokenLen)))
 	}
 	if o.MaxFileBytes <= 0 {
 		errs = append(errs, invalid("MaxFileBytes is not positive"))
@@ -123,7 +133,7 @@ func New(s *humus.Setup, o Options) (http.Handler, error) {
 	if err != nil {
 		return nil, err
 	}
-	return site, nil
+	return guard(o, site), nil
 }
 
 // invalid is an ErrInvalidOptions naming what is wrong.
@@ -217,8 +227,9 @@ func isFragment(r *http.Request) bool {
 }
 
 // render executes the template name with data into a buffer and, only once
-// that succeeds, writes it with status. A template error is returned before
-// anything is written, so the ErrorPage answers it.
+// that succeeds, writes it with status and Cache-Control: no-store. A
+// template error is returned before anything is written, so the ErrorPage
+// answers it.
 func render(w http.ResponseWriter, tmpl *template.Template, status int, name string, data any) error {
 	var b bytes.Buffer
 	if err := tmpl.ExecuteTemplate(&b, name, data); err != nil {
@@ -227,6 +238,7 @@ func render(w http.ResponseWriter, tmpl *template.Template, status int, name str
 	h := w.Header()
 	h.Add("Vary", "HX-Request")
 	h.Set("Content-Type", "text/html; charset=utf-8")
+	h.Set("Cache-Control", "no-store")
 	w.WriteHeader(status)
 	_, err := b.WriteTo(w)
 	return err
