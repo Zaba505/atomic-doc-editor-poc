@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"math"
 	"net"
 	"net/netip"
 	"path/filepath"
@@ -75,7 +76,9 @@ func ReadSettings(ctx context.Context, env bedrock.Environment, files SettingsFi
 	}
 
 	s, err := config.Struct(func(r *config.Resolver) Settings {
-		push := r.Get(succeeded(positive("DOCEDIT_PUSH_TIMEOUT", 5*time.Minute)))
+		// The bound keeps the derived write timeout, push + 1m, from
+		// overflowing.
+		push := r.Get(succeeded(positive("DOCEDIT_PUSH_TIMEOUT", 5*time.Minute).Validate(checkPushBound)))
 
 		write := duration("DOCEDIT_WRITE_TIMEOUT").Validate(httpserver.CheckWriteTimeout)
 		var writeTimeout time.Duration
@@ -201,6 +204,17 @@ func (e notOnPath) Unwrap() error { return e.err }
 func checkPositive(d time.Duration) error {
 	if d <= 0 {
 		return errors.New("must be greater than 0")
+	}
+	return nil
+}
+
+// maxPushTimeout is the longest push timeout whose derived write timeout,
+// one minute longer, is still a time.Duration.
+const maxPushTimeout = time.Duration(math.MaxInt64) - time.Minute
+
+func checkPushBound(d time.Duration) error {
+	if d > maxPushTimeout {
+		return fmt.Errorf("must be at most %s", maxPushTimeout)
 	}
 	return nil
 }

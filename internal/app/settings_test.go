@@ -4,6 +4,7 @@ import (
 	"errors"
 	"io/fs"
 	"maps"
+	"math"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -373,6 +374,18 @@ func TestReadSettingsWriteTimeout(t *testing.T) {
 		t.Parallel()
 		_, err := f.read(t, map[string]string{"DOCEDIT_PUSH_TIMEOUT": "abc"})
 		requireNames(t, err, "DOCEDIT_PUSH_TIMEOUT")
+	})
+	t.Run("a push timeout too long to derive from names only itself", func(t *testing.T) {
+		t.Parallel()
+		_, err := f.read(t, map[string]string{"DOCEDIT_PUSH_TIMEOUT": "2562047h47m"})
+		requireNames(t, err, "DOCEDIT_PUSH_TIMEOUT")
+	})
+	t.Run("the longest push timeout derives a write timeout", func(t *testing.T) {
+		t.Parallel()
+		push := time.Duration(math.MaxInt64) - time.Minute
+		s, err := f.read(t, map[string]string{"DOCEDIT_PUSH_TIMEOUT": push.String()})
+		require.NoError(t, err)
+		require.Equal(t, time.Duration(math.MaxInt64), s.HTTP.WriteTimeout)
 	})
 	t.Run("both malformed are both named", func(t *testing.T) {
 		t.Parallel()
