@@ -65,8 +65,10 @@ type statusResult struct {
 }
 
 // fakeRepo is an in-memory editor.Repo. Status answers from statuses in
-// order and repeats the last one; Tracked answers from tracked. onStatus,
-// when set, runs inside each Status call with its context and 0-based index.
+// order and repeats the last one; Tracked answers from tracked; Views answers
+// views and viewsErr; Whoami answers whoami and whoamiErr; IdentityByName
+// answers byName and byNameErr, whatever name it is given. onStatus, when
+// set, runs inside each Status call with its context and 0-based index.
 type fakeRepo struct {
 	flight *inflight
 
@@ -74,6 +76,12 @@ type fakeRepo struct {
 	statuses   []statusResult
 	tracked    map[string]bool
 	trackedErr error
+	views      repo.ViewList
+	viewsErr   error
+	whoami     repo.Identity
+	whoamiErr  error
+	byName     repo.Identity
+	byNameErr  error
 	onStatus   func(ctx context.Context, n int)
 	calls      []call
 	nStatus    int
@@ -130,15 +138,67 @@ func (r *fakeRepo) Tracked(ctx context.Context, path string) (bool, error) {
 	return r.tracked[path], r.trackedErr
 }
 
+func (r *fakeRepo) Views(ctx context.Context) (repo.ViewList, error) {
+	r.flight.enter()
+	defer r.flight.exit()
+	r.record(ctx, "Views", "")
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.views, r.viewsErr
+}
+
+func (r *fakeRepo) Whoami(ctx context.Context) (repo.Identity, error) {
+	r.flight.enter()
+	defer r.flight.exit()
+	r.record(ctx, "Whoami", "")
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.whoami, r.whoamiErr
+}
+
+func (r *fakeRepo) IdentityByName(ctx context.Context, name string) (repo.Identity, error) {
+	r.flight.enter()
+	defer r.flight.exit()
+	r.record(ctx, "IdentityByName", name)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.byName, r.byNameErr
+}
+
 // readResult is one answer of fakeFiles.Read.
 type readResult struct {
 	doc workspace.Document
 	err error
 }
 
+// statResult is one answer of fakeFiles.Stat.
+type statResult struct {
+	info fs.FileInfo
+	err  error
+}
+
+// fileInfo is a fs.FileInfo of a given size and mode.
+type fileInfo struct {
+	name string
+	size int64
+	mode fs.FileMode
+}
+
+func (i fileInfo) Name() string       { return i.name }
+func (i fileInfo) Size() int64        { return i.size }
+func (i fileInfo) Mode() fs.FileMode  { return i.mode }
+func (i fileInfo) ModTime() time.Time { return time.Time{} }
+func (i fileInfo) IsDir() bool        { return i.mode.IsDir() }
+func (i fileInfo) Sys() any           { return nil }
+
+// regular is the statResult of a regular file of size bytes.
+func regular(size int64) statResult {
+	return statResult{info: fileInfo{size: size, mode: 0o644}}
+}
+
 // fakeFiles is an in-memory editor.Files. Read answers from reads by path,
-// and fs.ErrNotExist for any other; Write runs write, or fails when it is
-// nil.
+// and Stat from stats by path, each with fs.ErrNotExist for any other; Write
+// runs write, or fails when it is nil.
 type fakeFiles struct {
 	flight *inflight
 
@@ -146,6 +206,7 @@ type fakeFiles struct {
 	listing workspace.Listing
 	listErr error
 	reads   map[string]readResult
+	stats   map[string]statResult
 	write   func(p workspace.Path, base, text string) (workspace.Document, error)
 	calls   []call
 }
@@ -166,6 +227,26 @@ func (f *fakeFiles) Ops() []string {
 		ops = append(ops, c.Op)
 	}
 	return ops
+}
+
+// Calls returns every call f received, in order.
+func (f *fakeFiles) Calls() []call {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.calls)
+}
+
+func (f *fakeFiles) Stat(p workspace.Path) (fs.FileInfo, error) {
+	f.flight.enter()
+	defer f.flight.exit()
+	f.record("Stat", p.String())
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	res, ok := f.stats[p.String()]
+	if !ok {
+		return nil, fs.ErrNotExist
+	}
+	return res.info, res.err
 }
 
 func (f *fakeFiles) List() (workspace.Listing, error) {

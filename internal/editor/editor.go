@@ -13,6 +13,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"strings"
 	"sync"
 	"time"
@@ -25,6 +26,9 @@ import (
 // stories widen it with the methods they use.
 type Repo interface {
 	Status(ctx context.Context) (repo.Status, error)
+	Views(ctx context.Context) (repo.ViewList, error)
+	Whoami(ctx context.Context) (repo.Identity, error)
+	IdentityByName(ctx context.Context, name string) (repo.Identity, error)
 	Tracked(ctx context.Context, path string) (bool, error)
 }
 
@@ -33,6 +37,7 @@ type Files interface {
 	List() (workspace.Listing, error)
 	Read(p workspace.Path) (workspace.Document, error)
 	Write(p workspace.Path, base, text string) (workspace.Document, error)
+	Stat(p workspace.Path) (fs.FileInfo, error)
 }
 
 var _ Files = (*workspace.Workspace)(nil)
@@ -95,15 +100,24 @@ type Service struct {
 
 	mu     sync.Mutex
 	holder string // the operation holding sem, for the Busy message
+
+	// push is P(V) for every view, in memory (D20).
+	push *pushStore
 }
 
 // New returns a Service built from c. It reports every missing required field
-// of c in one error, and makes no Repo or Files call.
+// of c in one error, and makes no Repo or Files call. When c.Cloned names a
+// current view, every view in that view's chain starts with its baseline
+// from c.Cloned (D20).
 func New(c Config) (*Service, error) {
 	if err := c.check(); err != nil {
 		return nil, err
 	}
-	return &Service{cfg: c, sem: make(chan struct{}, 1)}, nil
+	s := &Service{cfg: c, sem: make(chan struct{}, 1), push: newPushStore()}
+	if c.Cloned != nil && c.Cloned.CurrentView != nil {
+		s.push.setBaselines(*c.Cloned, names(chain(*c.Cloned, *c.Cloned.CurrentView)))
+	}
+	return s, nil
 }
 
 // acquire takes the semaphore for op. It first tries without waiting; only

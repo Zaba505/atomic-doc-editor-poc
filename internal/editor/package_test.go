@@ -115,8 +115,8 @@ func methods[T any]() []string {
 
 func TestInterfaces(t *testing.T) {
 	t.Parallel()
-	require.Equal(t, []string{"Status", "Tracked"}, methods[editor.Repo]())
-	require.Equal(t, []string{"List", "Read", "Write"}, methods[editor.Files]())
+	require.Equal(t, []string{"IdentityByName", "Status", "Tracked", "Views", "Whoami"}, methods[editor.Repo]())
+	require.Equal(t, []string{"List", "Read", "Stat", "Write"}, methods[editor.Files]())
 }
 
 func TestConfigFields(t *testing.T) {
