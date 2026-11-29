@@ -69,9 +69,13 @@ func (s *Service) classify(e repo.StatusEntry) (ChangeEntry, error) {
 	case FileDeleted, FileOther:
 		c.Advice = adviceCLI
 		return c, nil
+	case FileRecorded:
+		// A "clean" entry: there is nothing here to record or to do.
+		return c, nil
 	case FileUnrecorded:
 	default:
-		// A "clean" entry: there is nothing here to record.
+		// A state §5.3 doesn't name: the CLI is the way out.
+		c.Advice = adviceCLI
 		return c, nil
 	}
 

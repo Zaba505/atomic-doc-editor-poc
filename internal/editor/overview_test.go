@@ -390,15 +390,23 @@ func TestEffectiveIdentity(t *testing.T) {
 
 		t.Run(method+" Locked is a Locked refusal", func(t *testing.T) {
 			t.Parallel()
-			r := newRepo()
-			atomicErr := &repo.Error{Op: "identity whoami", Kind: repo.Locked, Exit: 3}
-			r.whoamiErr = atomicErr
+			for _, named := range []bool{false, true} {
+				r := newRepo()
+				c := config(r, &fakeFiles{})
+				atomicErr := &repo.Error{Op: "identity", Kind: repo.Locked, Exit: 3}
+				if named {
+					c.Identity = "alice"
+					r.byNameErr = atomicErr
+				} else {
+					r.whoamiErr = atomicErr
+				}
 
-			_, err := run(newService(t, config(r, &fakeFiles{})))
+				_, err := run(newService(t, c))
 
-			ref := asRefusal(t, err)
-			require.Equal(t, editor.Locked, ref.Reason)
-			require.Same(t, atomicErr, ref.Atomic)
+				ref := asRefusal(t, err)
+				require.Equal(t, editor.Locked, ref.Reason)
+				require.Same(t, atomicErr, ref.Atomic)
+			}
 		})
 	}
 
@@ -451,4 +459,23 @@ func TestOverviewViewsError(t *testing.T) {
 	ref := asRefusal(t, err)
 	require.Equal(t, editor.Locked, ref.Reason)
 	require.Same(t, atomicErr, ref.Atomic)
+}
+
+func TestOverviewStatusFails(t *testing.T) {
+	t.Parallel()
+	locked := &repo.Error{Op: "status", Kind: repo.Locked, Exit: 3}
+	r := &fakeRepo{statuses: []statusResult{{err: locked}}, views: viewList("dev", view("dev", "", "", 1))}
+
+	_, err := newService(t, config(r, &fakeFiles{})).Overview(context.Background(), false)
+
+	ref := asRefusal(t, err)
+	require.Equal(t, editor.Locked, ref.Reason)
+	require.Equal(t, []string{"Status"}, r.Ops(), "nothing runs after a failed Status")
+
+	boom := errors.New("boom")
+	r = &fakeRepo{statuses: []statusResult{{err: boom}}}
+	_, err = newService(t, config(r, &fakeFiles{})).Overview(context.Background(), false)
+	require.ErrorIs(t, err, boom)
+	var other *editor.Refusal
+	require.False(t, errors.As(err, &other))
 }

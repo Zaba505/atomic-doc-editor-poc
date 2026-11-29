@@ -53,6 +53,8 @@ func TestChanges(t *testing.T) {
 		{"conflicted", entry("docs/c.md", "conflicted", "C"), ptr(regular(5)), editor.FileConflicted, false, adviceConflicted, false},
 		{"deleted", entry("docs/d.md", "deleted", "D"), nil, editor.FileDeleted, false, adviceCLI, false},
 		{"pending untrack", entry("docs/u.md", "pending_untrack", "U"), ptr(regular(5)), editor.FileOther, false, adviceCLI, false},
+		{"a status §5.3 doesn't name", entry("docs/n.md", "renamed", "R"), ptr(regular(5)), editor.FileOther, false, adviceCLI, false},
+		{"clean", entry("docs/k.md", "clean", ""), ptr(regular(5)), editor.FileRecorded, false, "", false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.desc, func(t *testing.T) {
