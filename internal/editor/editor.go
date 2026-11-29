@@ -30,6 +30,7 @@ type Repo interface {
 	Whoami(ctx context.Context) (repo.Identity, error)
 	IdentityByName(ctx context.Context, name string) (repo.Identity, error)
 	Tracked(ctx context.Context, path string) (bool, error)
+	Record(ctx context.Context, req repo.RecordRequest) (repo.Change, error)
 }
 
 // Files is what the editor needs of the working copy's files.
