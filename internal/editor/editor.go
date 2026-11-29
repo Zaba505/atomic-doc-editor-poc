@@ -33,6 +33,8 @@ type Repo interface {
 	Record(ctx context.Context, req repo.RecordRequest) (repo.Change, error)
 	SwitchView(ctx context.Context, name string) error
 	CreateView(ctx context.Context, name, from string) error
+	Push(ctx context.Context, req repo.PushRequest) (repo.PushResult, error)
+	Remotes(ctx context.Context) ([]repo.Remote, error)
 }
 
 // Files is what the editor needs of the working copy's files.
