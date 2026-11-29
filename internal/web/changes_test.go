@@ -59,7 +59,7 @@ var (
 	recordForm  = regexp.MustCompile(`<form class="record-form" ([^>]*)>`)
 	entryItem   = regexp.MustCompile(`(?s)<li>(.*?)</li>`)
 	problemDiv  = regexp.MustCompile(`(?s)<div class="problem" role="alert">(.*?)</div>`)
-	flashDiv    = regexp.MustCompile(`(?s)<div id="flash" hx-swap-oob="true">(.*?)</div>`)
+	flashDiv    = regexp.MustCompile(`(?s)<div id="flash" hx-swap-oob="true" aria-live="polite">(.*?)</div>`)
 	anyTag      = regexp.MustCompile(`<[^>]*>`)
 	messageBox  = regexp.MustCompile(`<input type="text" name="message" maxlength="1000" value="([^"]*)">`)
 	openPath    = regexp.MustCompile(`<input type="hidden" id="open-path" name="open" value="([^"]*)">`)
@@ -481,7 +481,9 @@ func TestRecordRefusals(t *testing.T) {
 
 	t.Run("ViewChanged is a 409 with its Message", func(t *testing.T) {
 		msg := "the current view changed outside the editor (now main); reload"
-		ed := &fakeEditor{changes: sampleChanges(), recordErr: &editor.Refusal{Reason: editor.ViewChanged, Message: msg}}
+		now := sampleChanges()
+		now.View = "main"
+		ed := &fakeEditor{changes: now, recordErr: &editor.Refusal{Reason: editor.ViewChanged, Message: msg}}
 		w := post(t, newSite(t, ed), recordFields("fix it", "README.md"))
 		require.Equal(t, http.StatusConflict, w.Code)
 		require.Empty(t, w.Header().Get("HX-Retarget"))
@@ -489,6 +491,12 @@ func TestRecordRefusals(t *testing.T) {
 		require.True(t, strings.HasPrefix(body, `<section id="changes" `), body)
 		require.Contains(t, text(problemDiv.FindStringSubmatch(body)[1]), msg)
 		require.Equal(t, []string{"fix it"}, messageValues(body))
+		// The panel shows the view it is on now, but the form keeps the one
+		// it was submitted on, so a second Record is refused again rather
+		// than recording onto main unseen.
+		require.Contains(t, body, `Unrecorded on view "main"`)
+		require.Contains(t, body, `<input type="hidden" name="view" value="feature">`)
+		require.NotContains(t, body, `name="view" value="main"`)
 	})
 
 	for _, reason := range []editor.Reason{editor.Busy, editor.Locked} {
@@ -564,6 +572,20 @@ func TestRecordSuccess(t *testing.T) {
 		body := post(t, newSite(t, ed), recordFields("fix", "README.md")).Body.String()
 		require.Contains(t, body, `No unrecorded changes on view "feature"`)
 		require.NotContains(t, body, " checked")
+	})
+
+	t.Run("a panel that can't be read still confirms the record", func(t *testing.T) {
+		for _, err := range []error{&editor.Refusal{Reason: editor.Busy, Message: "busy with push; try again"}, errors.New("disk on fire")} {
+			ed := &fakeEditor{changesErr: err, recorded: recorded("fix", "README.md")}
+			w := post(t, newSite(t, ed), recordFields("fix", "README.md"))
+			require.Equal(t, http.StatusOK, w.Code)
+			require.Equal(t, "none", w.Header().Get("HX-Reswap"))
+			require.Equal(t, []string{"tree-changed, file-changed, views-changed, changes-changed"}, w.Header().Values("HX-Trigger"))
+			body := w.Body.String()
+			require.NotContains(t, body, `id="changes"`)
+			require.Equal(t, "Recorded XH5475WV6QIV “fix” on view feature (1 file) as alice", text(flashDiv.FindStringSubmatch(body)[1]))
+			require.Len(t, ed.records(), 1)
+		}
 	})
 
 	t.Run("html/template escapes the message, the view and the identity", func(t *testing.T) {

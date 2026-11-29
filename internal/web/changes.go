@@ -29,6 +29,10 @@ const pathField = "path"
 // because the response already replaces #changes.
 const recordedTrigger = "tree-changed, file-changed, views-changed"
 
+// recordedRefreshTrigger is the HX-Trigger of a record whose fresh panel
+// couldn't be read: the panel reloads itself instead.
+const recordedRefreshTrigger = recordedTrigger + ", changes-changed"
+
 // The problems of a record form that the handler finds before Record runs.
 // None of them repeats the message; a path problem names its path, and is
 // only ever rendered, by html/template, never put in an error.
@@ -46,6 +50,7 @@ const (
 type changesView struct {
 	URL          string // GET and POST /changes
 	View         string // the current view
+	FormView     string // the form's hidden view: View, or the view a re-rendered form was submitted on
 	Entries      []changeEntry
 	AddedWarning bool
 	Form         bool   // an effective identity exists, so the panel has the record form
@@ -76,6 +81,7 @@ func newChangesView(cv editor.ChangesView, checked []string, message string) cha
 	v := changesView{
 		URL:          Changes.URL().String(),
 		View:         cv.View,
+		FormView:     cv.View,
 		AddedWarning: cv.AddedWarning,
 		Form:         cv.Identity != nil,
 		Message:      message,
@@ -121,8 +127,8 @@ type recordForm struct {
 
 // recordedView is the data of a successful record's response.
 type recordedView struct {
-	Changes  changesView
-	Hash     string // the first 12 characters of the change's hash
+	Changes  *changesView // the fresh panel, or nil when it couldn't be read
+	Hash     string       // the first 12 characters of the change's hash
 	Message  string
 	View     string
 	Files    string // "1 file" or "<n> files"
@@ -185,19 +191,26 @@ func (u *ui) record(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return u.recordError(w, r, f, err)
 	}
-	cv, err := u.editor.Changes(r.Context())
-	if err != nil {
-		return u.fail(w, r, err)
-	}
-	w.Header().Set("HX-Trigger", recordedTrigger)
-	return render(w, u.tmpl, http.StatusOK, "recorded", recordedView{
-		Changes:  newChangesView(cv, nil, ""),
+	done := recordedView{
 		Hash:     shortHash(rec.Hash),
 		Message:  rec.Message,
 		View:     rec.View,
 		Files:    fileCount(len(rec.Paths)),
 		Identity: rec.Identity.Name,
-	})
+	}
+	cv, err := u.editor.Changes(r.Context())
+	if err != nil {
+		// The change is recorded, so the answer still says so. The panel
+		// is left in place and reloads itself through changes-changed,
+		// whose own request answers Changes' error, so it isn't lost.
+		w.Header().Set("HX-Reswap", "none")
+		w.Header().Set("HX-Trigger", recordedRefreshTrigger)
+		return render(w, u.tmpl, http.StatusOK, "recorded", done)
+	}
+	panel := newChangesView(cv, nil, "")
+	done.Changes = &panel
+	w.Header().Set("HX-Trigger", recordedTrigger)
+	return render(w, u.tmpl, http.StatusOK, "recorded", done)
 }
 
 // recordError answers a failed Record: a refusal about the selection, or
@@ -221,13 +234,16 @@ func (u *ui) recordError(w http.ResponseWriter, r *http.Request, f recordForm, e
 }
 
 // rerender answers with status and the panel from a fresh Changes call,
-// keeping f's message and ticked boxes and showing prob.
+// keeping f's message, ticked boxes and view, and showing prob. The form
+// keeps the view it was submitted on, so that after a ViewChanged a second
+// Record is refused again rather than recording onto the new view unseen.
 func (u *ui) rerender(w http.ResponseWriter, r *http.Request, status int, f recordForm, prob *panelProblem) error {
 	cv, err := u.editor.Changes(r.Context())
 	if err != nil {
 		return u.fail(w, r, err)
 	}
 	view := newChangesView(cv, f.paths, f.message)
+	view.FormView = f.view
 	view.Problem = prob
 	return render(w, u.tmpl, status, "changes", view)
 }

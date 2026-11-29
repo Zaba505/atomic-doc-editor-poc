@@ -88,11 +88,62 @@
     }
   });
 
+  // The panel reloads itself on changes-changed, such as after a save, and
+  // the server's fresh panel holds no message and no ticked box. So a
+  // reload keeps what the user had typed and ticked: kept is taken just
+  // before the swap and put back just after. A record's own answer (a POST)
+  // isn't a reload: its panel is the server's to fill.
+  let kept = null;
+
+  function isReload(detail) {
+    return isChangesTarget(detail.target) && detail.requestConfig && detail.requestConfig.verb === "get";
+  }
+
+  document.addEventListener("htmx:beforeSwap", function (evt) {
+    kept = null;
+    if (!isReload(evt.detail)) {
+      return;
+    }
+    const changes = document.getElementById("changes");
+    if (!changes) {
+      return;
+    }
+    const message = changes.querySelector('input[name="message"]');
+    const ticked = [];
+    changes.querySelectorAll('input[type="checkbox"][name="path"]').forEach(function (box) {
+      if (box.checked) {
+        ticked.push(box.value);
+      }
+    });
+    kept = { message: message ? message.value : "", ticked: ticked };
+  });
+
+  function restoreKept() {
+    const changes = document.getElementById("changes");
+    if (!kept || !changes) {
+      kept = null;
+      return;
+    }
+    const message = changes.querySelector('input[name="message"]');
+    if (message && message.value === "") {
+      message.value = kept.message;
+    }
+    const ticked = kept.ticked;
+    changes.querySelectorAll('input[type="checkbox"][name="path"]').forEach(function (box) {
+      if (ticked.indexOf(box.value) !== -1) {
+        box.checked = true;
+      }
+    });
+    kept = null;
+  }
+
   // After a swap into #editor, B is what the new fragment says: saved for
   // the disk content, unsaved for a 409 or 422 that kept the user's text.
-  // After a swap into #changes, the open file's box follows B again.
+  // After a swap into #changes, a reload keeps what the user had entered,
+  // and the open file's box follows B again.
   document.addEventListener("htmx:afterSwap", function (evt) {
     if (isChangesTarget(evt.detail.target)) {
+      restoreKept();
       syncOpenBox();
       return;
     }
