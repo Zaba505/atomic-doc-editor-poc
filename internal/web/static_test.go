@@ -78,6 +78,7 @@ func TestStaticRoute(t *testing.T) {
 	for _, target := range []string{"/static/nope.js", "/static/", "/static/a/b.js"} {
 		w := serve(t, h, http.MethodGet, target, nil)
 		require.Equal(t, http.StatusNotFound, w.Code, target)
-		require.Empty(t, w.Header().Get("Cache-Control"), target)
+		// The 404 is ErrorPage's HTML, not a static file.
+		require.Equal(t, "no-store", w.Header().Get("Cache-Control"), target)
 	}
 }

@@ -44,6 +44,7 @@ func TestPackageBoundary(t *testing.T) {
 		"Views": true, "CurrentView": true, "Push": true, "Asset": true, "Static": true,
 		"AllViews": true, "Switched": true, "Closed": true,
 		"ErrNoSetup": true, "ErrInvalidOptions": true, "errNoAsset": true,
+		"errNoSession": true, "errNotHTMX": true, "errCrossOrigin": true,
 	}
 
 	names, err := fs.Glob(sources, "*.go")
@@ -117,5 +118,5 @@ func TestOptionsFields(t *testing.T) {
 	for i := range typ.NumField() {
 		fields = append(fields, typ.Field(i).Name)
 	}
-	require.Equal(t, []string{"Editor", "MaxFileBytes", "Project", "WorkDir", "Warnings"}, fields)
+	require.Equal(t, []string{"Editor", "Port", "Token", "MaxFileBytes", "Project", "WorkDir", "Warnings"}, fields)
 }
