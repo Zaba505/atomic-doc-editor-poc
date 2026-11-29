@@ -263,6 +263,10 @@ func (s *Service) checkPath(st repo.Status, p workspace.Path) (Reason, Blocker, 
 		return NotRecordable, b, nil
 	case err != nil:
 		return 0, Blocker{}, redact("read", err)
+	case doc.Size == 0:
+		// Emptied between the Stat and the Read: still D9's hazard.
+		b.Advice = adviceEmpty
+		return EmptyFile, b, nil
 	}
 	for line := range strings.SplitSeq(doc.Text, "\n") {
 		if strings.HasPrefix(line, conflictMarker) {

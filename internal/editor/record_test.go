@@ -485,6 +485,43 @@ func TestRecordIdentity(t *testing.T) {
 		require.Empty(t, f.Ops())
 		require.Empty(t, r.Records())
 	})
+	t.Run("an identity failure doesn't name the identity", func(t *testing.T) {
+		t.Parallel()
+		boom := &repo.Error{Op: "identity", Kind: repo.Internal, Exit: 1}
+		r := &fakeRepo{
+			statuses:  []statusResult{{st: status("dev", entry("a.md", "modified", "M"))}},
+			byNameErr: fmt.Errorf("identity %q: %w", "alice-work", boom),
+		}
+		c := config(r, onDisk(t, map[string]string{"a.md": "a\n"}))
+		c.Identity = "alice-work"
+		s := newService(t, c)
+
+		_, err := s.Record(t.Context(), editor.RecordRequest{View: "dev", Message: "m", Paths: paths(t, "a.md")})
+		var re *repo.Error
+		require.ErrorAs(t, err, &re)
+		require.Same(t, boom, re)
+		require.NotContains(t, err.Error(), "alice-work")
+	})
+}
+
+func TestRecordStatusFails(t *testing.T) {
+	t.Parallel()
+	boom := &repo.Error{Op: "status", Kind: repo.Internal, Exit: 1}
+	r := &fakeRepo{statuses: []statusResult{{err: fmt.Errorf("status of %s: %w", "secret/plan.md", boom)}}, whoami: alice}
+	f := onDisk(t, map[string]string{"secret/plan.md": "a\n"})
+	s := newService(t, config(r, f))
+
+	_, err := s.Record(t.Context(), editor.RecordRequest{View: "dev", Message: "the plan", Paths: paths(t, "secret/plan.md")})
+	var ref *editor.Refusal
+	require.False(t, errors.As(err, &ref), "a failure, not a refusal")
+	var re *repo.Error
+	require.ErrorAs(t, err, &re)
+	require.Same(t, boom, re)
+	for _, secret := range []string{"secret/plan.md", "plan", "alice"} {
+		require.NotContains(t, err.Error(), secret)
+	}
+	require.Equal(t, []string{"Status"}, r.Ops())
+	require.Empty(t, f.Ops())
 }
 
 func TestRecordAtomicAnswers(t *testing.T) {
@@ -542,26 +579,28 @@ func TestRecordAtomicAnswers(t *testing.T) {
 
 func TestRecordContext(t *testing.T) {
 	t.Parallel()
-	t.Run("the reads run under the request context with CLITimeout", func(t *testing.T) {
-		t.Parallel()
-		synctest.Test(t, func(t *testing.T) {
-			start := time.Now()
-			r := &fakeRepo{statuses: []statusResult{{st: status("dev", entry("a.md", "modified", "M"))}}, byName: alice, onRecord: hashed("H")}
-			c := config(r, onDisk(t, map[string]string{"a.md": "a\n"}))
-			c.Identity = "alice"
-			s := newService(t, c)
+	for identity, lookup := range map[string]string{"alice": "IdentityByName", "": "Whoami"} {
+		t.Run("the reads run under the request context with CLITimeout, via "+lookup, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				start := time.Now()
+				r := &fakeRepo{statuses: []statusResult{{st: status("dev", entry("a.md", "modified", "M"))}}, byName: alice, whoami: alice, onRecord: hashed("H")}
+				c := config(r, onDisk(t, map[string]string{"a.md": "a\n"}))
+				c.Identity = identity
+				s := newService(t, c)
 
-			_, err := s.Record(t.Context(), editor.RecordRequest{View: "dev", Message: "m", Paths: paths(t, "a.md")})
-			require.NoError(t, err)
-			calls := r.Calls()
-			require.Equal(t, []string{"Status", "IdentityByName", "Record"}, r.Ops())
-			for _, call := range calls {
-				require.True(t, call.HasDeadline, call.Op)
-				require.Equal(t, start.Add(c.CLITimeout), call.Deadline, call.Op)
-				require.NoError(t, call.Err, call.Op)
-			}
+				_, err := s.Record(t.Context(), editor.RecordRequest{View: "dev", Message: "m", Paths: paths(t, "a.md")})
+				require.NoError(t, err)
+				calls := r.Calls()
+				require.Equal(t, []string{"Status", lookup, "Record"}, r.Ops())
+				for _, call := range calls {
+					require.True(t, call.HasDeadline, call.Op)
+					require.Equal(t, start.Add(c.CLITimeout), call.Deadline, call.Op)
+					require.NoError(t, call.Err, call.Op)
+				}
+			})
 		})
-	})
+	}
 	t.Run("a cancelled request context reaches the reads", func(t *testing.T) {
 		t.Parallel()
 		r := &fakeRepo{statuses: []statusResult{{st: status("dev", entry("a.md", "modified", "M"))}}, whoami: alice}
@@ -610,14 +649,16 @@ func TestRecordContext(t *testing.T) {
 		r := &fakeRepo{
 			statuses: []statusResult{{st: status("dev", entry("a.md", "modified", "M"))}},
 			whoami:   alice,
-			onRecord: func(rctx context.Context, _ repo.RecordRequest) (repo.Change, error) {
-				return repo.Change{}, rctx.Err()
-			},
 		}
 		c := config(r, onDisk(t, map[string]string{"a.md": "a\n"}))
 		lifetime, stop := context.WithCancel(context.Background())
-		stop()
+		defer stop()
 		c.Lifetime = lifetime
+		r.onRecord = func(rctx context.Context, _ repo.RecordRequest) (repo.Change, error) {
+			require.NoError(t, rctx.Err(), "Lifetime is live when the record starts")
+			stop() // shutdown begins while atomic runs
+			return repo.Change{}, rctx.Err()
+		}
 		s := newService(t, c)
 
 		_, err := s.Record(t.Context(), editor.RecordRequest{View: "dev", Message: "m", Paths: paths(t, "a.md")})
@@ -759,4 +800,22 @@ func TestRecordHoldsTheSemaphore(t *testing.T) {
 		require.NoError(t, err, "the semaphore was released after a success and after a refusal")
 		require.Equal(t, start, time.Now(), "no call waited for the semaphore")
 	})
+}
+
+func TestRecordEmptiedAfterStat(t *testing.T) {
+	t.Parallel()
+	const name = "a.md"
+	r := &fakeRepo{statuses: []statusResult{{st: status("dev", entry(name, "modified", "M"))}}, whoami: alice}
+	f := &fakeFiles{
+		stats: map[string]statResult{name: regular(3)},
+		reads: map[string]readResult{name: {doc: document(t, mustPath(t, name), "")}},
+	}
+	s := newService(t, config(r, f))
+
+	_, err := s.Record(t.Context(), editor.RecordRequest{View: "dev", Message: "m", Paths: paths(t, name)})
+	ref := asRefusal(t, err)
+	require.Equal(t, editor.EmptyFile, ref.Reason)
+	require.Equal(t, emptyFileMessage, ref.Message)
+	require.Equal(t, []editor.Blocker{{Path: name, Code: "M", Advice: adviceEmptyFile}}, ref.Entries)
+	require.Empty(t, r.Records())
 }
