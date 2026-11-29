@@ -118,8 +118,9 @@ func TestSaveLifetimeDerived(t *testing.T) {
 		const name = "docs/guide.md"
 		p := mustPath(t, name)
 		r := &fakeRepo{statuses: []statusResult{{st: status("dev", entry(name, "modified", "M"))}}}
+		written := document(t, p, "mine\n")
 		f := &fakeFiles{write: func(workspace.Path, string, string) (workspace.Document, error) {
-			return document(t, p, "mine\n"), nil
+			return written, nil
 		}}
 		c := config(r, f)
 		lifetime, stop := context.WithCancel(context.Background())

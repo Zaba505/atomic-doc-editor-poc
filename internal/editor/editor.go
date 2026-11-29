@@ -111,34 +111,38 @@ func New(c Config) (*Service, error) {
 // past ctx. When the wait ends without it, the error is a Busy *Refusal
 // naming the operation that holds it. Call release exactly once, after the
 // operation's last Repo or Files call.
+//
+// The holder's name is never cleared on release, so it is never empty while
+// the semaphore is held. An uncontended take records it in the same critical
+// section; only a take that had to wait leaves, for the moment before it
+// records its own name, the name of the holder it just replaced.
 func (s *Service) acquire(ctx context.Context, op string) (release func(), err error) {
+	release = func() { <-s.sem }
+
+	s.mu.Lock()
 	select {
 	case s.sem <- struct{}{}:
+		s.holder = op
+		s.mu.Unlock()
+		return release, nil
 	default:
-		wait, cancel := context.WithTimeout(ctx, s.cfg.LockWait)
-		defer cancel()
-		select {
-		case s.sem <- struct{}{}:
-		case <-wait.Done():
-			return nil, &Refusal{Reason: Busy, Message: "busy with " + s.holding() + "; try again"}
-		}
 	}
-	s.setHolder(op)
-	return func() {
-		s.setHolder("")
-		<-s.sem
-	}, nil
-}
+	s.mu.Unlock()
 
-func (s *Service) setHolder(op string) {
+	wait, cancel := context.WithTimeout(ctx, s.cfg.LockWait)
+	defer cancel()
+	select {
+	case s.sem <- struct{}{}:
+	case <-wait.Done():
+		return nil, &Refusal{Reason: Busy, Message: "busy with " + s.holding() + "; try again"}
+	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	s.holder = op
+	s.mu.Unlock()
+	return release, nil
 }
 
-// holding returns the operation that holds the semaphore. It names no
-// operation only in the moment between a holder taking the semaphore and
-// recording its name.
+// holding returns the operation that holds, or last held, the semaphore.
 func (s *Service) holding() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
