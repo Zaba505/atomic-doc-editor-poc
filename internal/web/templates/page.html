@@ -1,0 +1,29 @@
+{{define "page" -}}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="htmx-config" content="{{.HTMXConfig}}">
+<title>atomic-doc-editor</title>
+<link rel="stylesheet" href="{{static "app.css"}}">
+<script src="{{static "htmx.min.js"}}"></script>
+<script src="{{static "app.js"}}" defer></script>
+</head>
+<body hx-history="false">
+<header id="header">
+<a class="brand" href="{{.HomeURL}}">atomic-doc-editor</a>
+<span class="project" title="project">{{.Project}}</span>
+<span class="workdir" title="working copy">{{.WorkDir}}</span>
+</header>
+<div id="banner">{{range .Warnings}}<p class="warning">{{.}}</p>{{end}}</div>
+<div id="flash" aria-live="polite"></div>
+<main id="main">
+{{template "tree" .Tree}}
+<section id="editor"><p class="hint">Choose a file in the tree to open it.</p></section>
+<section id="changes"></section>
+</main>
+<div id="dialog"></div>
+</body>
+</html>
+{{end}}
