@@ -372,7 +372,11 @@ func (b *bootstrap) checkViews(ctx context.Context, r Repo, view string) (repo.V
 	for _, v := range remote.Views {
 		names = append(names, v.Name)
 	}
-	msg := "the remote has no view '" + view + "'; available: " + strings.Join(names, ", ") + "; set DOCEDIT_VIEW"
+	available := strings.Join(names, ", ")
+	if available == "" {
+		available = "none"
+	}
+	msg := "the remote has no view '" + view + "'; available: " + available + "; set DOCEDIT_VIEW"
 	if rmErr := b.fsys.RemoveAll(b.want.Dir); rmErr != nil {
 		return repo.ViewList{}, configError(settingView, msg+"; the clone at "+b.want.Dir+" couldn't be removed; delete it before restarting", rmErr)
 	}

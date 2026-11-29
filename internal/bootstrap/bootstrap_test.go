@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io/fs"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -100,7 +101,23 @@ func TestEnsureWorkingCopy_step1(t *testing.T) {
 		require.True(t, out.Cloned)
 		require.Contains(t, e.fsys.Calls(), "Remove "+e.dir)
 		require.Len(t, e.atomic.Clones(), 1)
+		require.Equal(t, []bool{false}, e.atomic.DirExisted(), "Dir must be removed before Clone runs")
+		calls := e.fsys.Calls()
+		require.Less(t, slices.Index(calls, "ReadDir "+e.dir), slices.Index(calls, "Remove "+e.dir))
 		require.True(t, e.exists(t, filepath.Join(e.dir, ".atomic", "atomic.redb")))
+		requireRemoveAlls(t, e.fsys)
+	})
+
+	t.Run("Remove of an empty Dir failing", func(t *testing.T) {
+		t.Parallel()
+		e := newEnv(t)
+		require.NoError(t, e.files.MkdirAll(e.dir, 0o755))
+		boom := errors.New("boom")
+		e.fsys.removeErr = boom
+		_, err := e.run(t)
+		require.ErrorIs(t, err, boom)
+		require.Empty(t, configNames(err))
+		require.Empty(t, e.atomic.Clones())
 		requireRemoveAlls(t, e.fsys)
 	})
 
@@ -243,6 +260,12 @@ func TestEnsureWorkingCopy_cloneFailures(t *testing.T) {
 		{"cancelled ctx", nil, true, func(e *env) string {
 			return "clone cancelled; the partial clone at " + e.dir + " was removed"
 		}},
+		{"expired ctx", context.DeadlineExceeded, false, func(e *env) string {
+			return "clone cancelled; the partial clone at " + e.dir + " was removed"
+		}},
+		{"not a *repo.Error", errors.New("exec: atomic: permission denied"), false, func(*env) string {
+			return "clone failed (exec: atomic: permission denied); the partial clone was removed"
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -266,12 +289,16 @@ func TestEnsureWorkingCopy_cloneFailures(t *testing.T) {
 			requireRemoveAlls(t, e.fsys, e.dir)
 			require.Len(t, e.atomic.Clones(), 1)
 			require.Empty(t, e.atomic.Opens())
-			if tc.cancel {
+			var re *repo.Error
+			switch {
+			case tc.cancel:
 				require.ErrorIs(t, err, context.Canceled)
-			} else {
-				var re *repo.Error
-				require.ErrorAs(t, err, &re)
-				require.Same(t, tc.err, re)
+			case !errors.As(tc.err, &re):
+				require.ErrorIs(t, err, tc.err)
+			default:
+				var got *repo.Error
+				require.ErrorAs(t, err, &got)
+				require.Same(t, tc.err, got)
 			}
 		})
 	}
@@ -503,6 +530,16 @@ func TestEnsureWorkingCopy_emptyViews(t *testing.T) {
 		require.False(t, e.exists(t, e.dir))
 	})
 
+	t.Run("created, the remote lists no views", func(t *testing.T) {
+		t.Parallel()
+		e := newEnv(t)
+		e.repo.views = viewList(view("main", 0))
+		e.repo.remoteViews = viewList()
+		_, err := e.run(t)
+		requireConfigError(t, err, "DOCEDIT_VIEW", "the remote has no view 'main'; available: none; set DOCEDIT_VIEW")
+		require.False(t, e.exists(t, e.dir))
+	})
+
 	t.Run("created, absent from the remote, RemoveAll failing", func(t *testing.T) {
 		t.Parallel()
 		e := newEnv(t)
@@ -574,21 +611,21 @@ func TestEnsureWorkingCopy_emptyViews(t *testing.T) {
 		t.Parallel()
 		for _, tc := range []struct {
 			name  string
-			spoil func(e *env)
+			spoil func(t *testing.T, e *env)
 		}{
-			{"Status", func(e *env) { e.repo.statusErr = &repo.Error{Op: "status", Kind: repo.Locked, Exit: 3} }},
-			{"root", func(e *env) { e.repo.status.RepositoryRoot = filepath.Dir(e.dir) }},
-			{"no remotes", func(e *env) { e.repo.remotes = nil }},
-			{"other project", func(e *env) {
+			{"Status", func(_ *testing.T, e *env) { e.repo.statusErr = &repo.Error{Op: "status", Kind: repo.Locked, Exit: 3} }},
+			{"root", func(_ *testing.T, e *env) { e.repo.status.RepositoryRoot = filepath.Dir(e.dir) }},
+			{"no remotes", func(_ *testing.T, e *env) { e.repo.remotes = nil }},
+			{"other project", func(t *testing.T, e *env) {
 				e.repo.remotes = []repo.Remote{{Name: "origin", URL: mustURL(t, otherURL)}}
 			}},
-			{"Views", func(e *env) { e.repo.viewsErr = errors.New("boom") }},
+			{"Views", func(_ *testing.T, e *env) { e.repo.viewsErr = errors.New("boom") }},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
 				e := newEnv(t)
 				e.makeClone(t)
-				tc.spoil(e)
+				tc.spoil(t, e)
 				_, err := e.run(t)
 				require.Error(t, err)
 				require.True(t, e.exists(t, filepath.Join(e.dir, "doc.md")))

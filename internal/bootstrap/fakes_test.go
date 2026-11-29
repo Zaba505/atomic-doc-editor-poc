@@ -27,6 +27,7 @@ type testFS struct {
 	calls        []string
 	statErr      map[string]error // by name
 	readDirErr   error
+	removeErr    error
 	removeAllErr error
 }
 
@@ -73,6 +74,12 @@ func (f *testFS) MkdirAll(name string, perm fs.FileMode) error {
 
 func (f *testFS) Remove(name string) error {
 	f.record("Remove", name)
+	f.mu.Lock()
+	err := f.removeErr
+	f.mu.Unlock()
+	if err != nil {
+		return err
+	}
 	return f.files.Remove(name)
 }
 
@@ -99,16 +106,19 @@ type fakeAtomic struct {
 	cloneResult func(ctx context.Context) error
 	openErr     error
 
-	mu     sync.Mutex
-	clones []repo.CloneRequest
-	opens  []string
+	mu         sync.Mutex
+	clones     []repo.CloneRequest
+	dirExisted []bool // per Clone call: whether req.Dir existed when it was called
+	opens      []string
 }
 
 var _ bootstrap.Atomic = (*fakeAtomic)(nil)
 
 func (a *fakeAtomic) Clone(ctx context.Context, req repo.CloneRequest) error {
+	_, statErr := a.files.Stat(req.Dir)
 	a.mu.Lock()
 	a.clones = append(a.clones, req)
+	a.dirExisted = append(a.dirExisted, statErr == nil)
 	a.mu.Unlock()
 	if err := a.files.MkdirAll(filepath.Join(req.Dir, ".atomic"), 0o755); err != nil {
 		return err
@@ -138,6 +148,12 @@ func (a *fakeAtomic) Clones() []repo.CloneRequest {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return slices.Clone(a.clones)
+}
+
+func (a *fakeAtomic) DirExisted() []bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return slices.Clone(a.dirExisted)
 }
 
 func (a *fakeAtomic) Opens() []string {
