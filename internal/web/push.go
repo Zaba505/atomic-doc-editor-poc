@@ -57,7 +57,7 @@ func newPushConfirm(plan editor.PushPlan) pushConfirm {
 		Unrecorded: unrecordedSentence(plan.Unrecorded),
 		NoIdentity: plan.Identity == nil,
 		NoOrigin:   plan.Origin == nil,
-		CanPush:    plan.CanPush && plan.Identity != nil && plan.Origin != nil,
+		CanPush:    plan.Identity != nil && plan.Origin != nil,
 	}
 	for _, v := range plan.Chain {
 		c.Chain = append(c.Chain, chainLink{Name: v.Name, Scope: v.Scope, Push: newPushView(v)})
@@ -194,13 +194,18 @@ func (u *ui) pushError(w http.ResponseWriter, r *http.Request, view string, err 
 	default:
 		return u.fail(w, r, err)
 	}
-	if ref.Atomic != nil {
-		res.Atomic = newAtomicErr(ref.Atomic)
-		// atomic refused the push, so this isn't the editor's bug; the
-		// notes for a missing binary and a time limit still apply.
-		if res.Atomic.Note == bugNote {
-			res.Atomic.Note = ""
-		}
+	if ref.Atomic == nil {
+		// No words of atomic's to show, so the refusal's own message stands
+		// in for them, and PushFailed's "The push failed:" isn't left
+		// dangling.
+		res.Lines = append(res.Lines, ref.Message)
+		return u.pushAnswer(w, http.StatusBadGateway, res)
+	}
+	res.Atomic = newAtomicErr(ref.Atomic)
+	// atomic refused the push, so this isn't the editor's bug; the notes for
+	// a missing binary and a time limit still apply.
+	if res.Atomic.Note == bugNote {
+		res.Atomic.Note = ""
 	}
 	return u.pushAnswer(w, http.StatusBadGateway, res)
 }

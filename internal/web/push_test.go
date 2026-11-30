@@ -142,7 +142,9 @@ func TestPushConfirm(t *testing.T) {
 		plan := samplePlan(t)
 		plan.Chain = []editor.ViewInfo{{Name: "feature", Scope: "shared", Current: true, Push: editor.PushStateUnknown}}
 		body := confirm(t, plan)
-		require.Equal(t, "Atomic pushes the whole chain, root first: feature (shared, "+unknownText+")", text(chainLine.FindStringSubmatch(body)[1]))
+		m := chainLine.FindStringSubmatch(body)
+		require.NotNil(t, m, body)
+		require.Equal(t, "Atomic pushes the whole chain, root first: feature (shared, "+unknownText+")", text(m[1]))
 	})
 
 	t.Run("the draft sentence only for a draft view", func(t *testing.T) {
@@ -178,7 +180,9 @@ func TestPushConfirm(t *testing.T) {
 		plan := samplePlan(t)
 		plan.Identity, plan.CanPush = nil, false
 		body := confirm(t, plan)
-		require.Equal(t, " disabled", confirmButton.FindStringSubmatch(body)[1])
+		button := confirmButton.FindStringSubmatch(body)
+		require.NotNil(t, button, body)
+		require.Equal(t, " disabled", button[1])
 		got := text(body)
 		require.Contains(t, got, noIdentityText)
 		require.Contains(t, got, "Push view feature to origin (https://tenant.atomic.storage/workspaces/ws/projects/p/code).")
@@ -189,11 +193,22 @@ func TestPushConfirm(t *testing.T) {
 		plan := samplePlan(t)
 		plan.Origin, plan.CanPush = nil, false
 		body := confirm(t, plan)
-		require.Equal(t, " disabled", confirmButton.FindStringSubmatch(body)[1])
+		button := confirmButton.FindStringSubmatch(body)
+		require.NotNil(t, button, body)
+		require.Equal(t, " disabled", button[1])
 		got := text(body)
 		require.Contains(t, got, noOriginSayText)
 		require.Contains(t, got, "Push view feature to origin as alice.")
 		require.NotContains(t, got, noIdentityText)
+	})
+
+	t.Run("Confirm follows the identity and origin alone", func(t *testing.T) {
+		plan := samplePlan(t)
+		plan.CanPush = false
+		body := confirm(t, plan)
+		button := confirmButton.FindStringSubmatch(body)
+		require.NotNil(t, button, body)
+		require.Empty(t, button[1])
 	})
 
 	t.Run("the plan's text is escaped", func(t *testing.T) {
@@ -358,6 +373,16 @@ func TestPushRefusals(t *testing.T) {
 			require.Equal(t, []editor.PushRequest{{View: "feature"}}, ed.pushes())
 		})
 	}
+}
+
+func TestPushRefusalWithoutAtomic(t *testing.T) {
+	t.Parallel()
+	ed := &fakeEditor{pushErr: &editor.Refusal{Reason: editor.PushFailed, Message: "atomic couldn't complete the <push>"}}
+	w := postPush(t, ed, field{"view", "feature"})
+	got := requireDialog(t, w, http.StatusBadGateway)
+	require.Contains(t, got, "The push failed: atomic couldn't complete the <push>")
+	require.NotContains(t, w.Body.String(), "<push>")
+	require.NotContains(t, w.Body.String(), `class="atomic-error"`)
 }
 
 func TestPushOtherAnswers(t *testing.T) {
