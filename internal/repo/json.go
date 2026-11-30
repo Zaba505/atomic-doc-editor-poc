@@ -78,3 +78,13 @@ type IdentityDoc struct {
 	Type      string `json:"type"`
 	Usage     string `json:"usage"`
 }
+
+// ChangeDoc is the object printed by `change --format=json -- <h>`. It has no
+// schema_version and no trailing newline; dependencies, hunks and
+// has_provenance are ignored.
+type ChangeDoc struct {
+	Hash      string   `json:"hash"`
+	Message   string   `json:"message"`
+	Authors   []Author `json:"authors"`
+	Timestamp string   `json:"timestamp"`
+}
