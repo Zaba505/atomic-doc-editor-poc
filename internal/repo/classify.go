@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"regexp"
 	"strings"
+	"unicode"
 
 	"github.com/Zaba505/atomic-doc-editor-poc/internal/atomiccli"
 )
@@ -33,7 +34,7 @@ func parseStderr(stderr []byte, exit int) (message string, stages []string, hint
 	var fails []string
 	hintSeen := false
 	for _, line := range strings.Split(text, "\n") {
-		trimmed := strings.TrimLeftFunc(line, isSpace)
+		trimmed := strings.TrimLeftFunc(line, unicode.IsSpace)
 		if rest, ok := strings.CutPrefix(trimmed, failGlyph); ok {
 			fails = append(fails, strings.TrimSpace(rest))
 			continue
@@ -50,17 +51,9 @@ func parseStderr(stderr []byte, exit int) (message string, stages []string, hint
 		return message, stages, hint
 	}
 	if exit == 2 {
-		lines := strings.Split(strings.TrimSpace(text), "\n")
-		for i, l := range lines {
-			lines[i] = strings.TrimRightFunc(l, isSpace)
-		}
-		message = strings.Join(lines, "\n")
+		message = strings.TrimSpace(text)
 	}
 	return message, nil, hint
-}
-
-func isSpace(r rune) bool {
-	return r == ' ' || r == '\t' || r == '\n' || r == '\r' || r == '\v' || r == '\f'
 }
 
 // classify turns a failed Client.Run into a classified error; it returns nil when runErr is nil.
@@ -193,8 +186,9 @@ func classifyExit(exit int, code string, lines []string) Kind {
 	case 134:
 		return Panic
 	}
-	// Rule 22 (exit 128, anything else), rule 24 (any other exit) and an exit
-	// 1 that no rule from 6 to 11 matched.
+	// Rule 22 (exit 128, anything else), rule 24 (any other exit), and an
+	// exit 1 that no rule from 6 to 11 matched, which section 3.8 also calls
+	// Internal.
 	return Internal
 }
 

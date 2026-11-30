@@ -149,6 +149,40 @@ func classifyCases(t *testing.T) []classifyCase {
 			exit:   5,
 		},
 	)
+	// Every text of rules 14 and 15, each alone on the line, so a typo in
+	// any one of them fails a row.
+	constructed := []struct {
+		name   string
+		stderr string
+		exit   int
+		want   repo.Kind
+	}{
+		{"rule 14: different identity", "✗ Conflict: View 'v' exists on the remote with a different identity\n", 3, repo.Diverged},
+		{"rule 14: has diverged", "✗ Conflict: View 'v' has diverged\n", 3, repo.Diverged},
+		{"rule 14: not a prefix", "✗ Conflict: View 'v': remote log is not a prefix of local log\n", 3, repo.Diverged},
+		{"rule 14: longer", "✗ Conflict: View 'v': remote log (2 changes) is longer than local log (1 changes)\n", 3, repo.Diverged},
+		{"rule 14: differs", "✗ Conflict: View 'v': view scope differs: local 'a' vs remote 'b'\n", 3, repo.Diverged},
+		{"rule 15 at exit 3: missing patch", "✗ Conflict: Remote view 'v' does not contain proposed patch X\n", 3, repo.PushUnverified},
+		{"rule 15 at exit 3: verification failed", "✗ Push landed, but remote verification failed\n✗ Conflict: x\n", 3, repo.PushUnverified},
+		{"rule 15 at exit 3: union incomplete", "✗ Push landed, but remote union is incomplete\n✗ Conflict: x\n", 3, repo.PushUnverified},
+		{"rule 15 at exit 4: missing patch", "✗ Remote operation failed: Remote view 'v' does not contain proposed patch X\n", 4, repo.PushUnverified},
+		{"rule 15 at exit 4: verification failed", "✗ Push landed, but remote verification failed\n✗ Remote operation failed: Failed to connect: x\n", 4, repo.PushUnverified},
+		{"rule 15 at exit 4: union incomplete", "✗ Push landed, but remote union is incomplete\n✗ Remote operation failed: x\n", 4, repo.PushUnverified},
+		{"rule 17: another remote's name", "✗ Remote 'upstream' not found\n", 4, repo.RemoteNotConfigured},
+		{"rule 19: remote returned not found", "✗ Remote operation failed: Remote returned 'not found'\n", 4, repo.RemoteNotFound},
+		{"unmatched exit 1 is Internal", "✗ atomic:REPOSITORY: whatever\n", 1, repo.Internal},
+		{"exit 1 without a code is Internal", "✗ Nothing to record: working copy is clean\n", 1, repo.Internal},
+	}
+	for _, c := range constructed {
+		res := atomiccli.Result{Stderr: []byte(c.stderr), ExitCode: c.exit}
+		cases = append(cases, classifyCase{
+			name:   "constructed: " + c.name,
+			res:    res,
+			runErr: exitErrorFor([]string{"push"}, res),
+			want:   c.want,
+			exit:   c.exit,
+		})
+	}
 	return cases
 }
 
@@ -316,6 +350,13 @@ func TestParseStderr(t *testing.T) {
 			message: "boom",
 			stages:  []string{},
 			hint:    "do this",
+		},
+		{
+			name:    "leading Unicode whitespace before the glyph",
+			stderr:  "\u00a0✗ boom\n",
+			exit:    3,
+			message: "boom",
+			stages:  []string{},
 		},
 		{
 			name:    "exit 2 with no ✗ line is the parser's block",

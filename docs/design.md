@@ -855,6 +855,8 @@ atomic 0.22.1 texts.
 | 23 | 134 | any | `Panic` | 500. A bug in the editor's argv, since the editor never passes absolute paths. | [cli] |
 | 24 | other | any | `Internal` | 500 | — |
 
+An exit 1 that no rule from 6 to 11 matches is `Internal` too, as rule 24 is.
+
 `Kind`, plus atomic's `Message`, `Stages` and `Hint`, flow into `editor.Refusal` or onto the
 ErrorPage (D16). They are never logged (section 8.2).
 
