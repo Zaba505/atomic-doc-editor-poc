@@ -82,13 +82,17 @@
 {{- with .Atomic}}
 {{template "atomic-error" .}}
 {{- end}}
+{{- with .Note}}
+<p class="note">{{.}}</p>
+{{- end}}
 </div>
 {{- end}}
 
 {{define "view-created" -}}
 {{with .Viewbar}}{{template "viewbar" .}}{{end}}
 <div id="flash" hx-swap-oob="true" aria-live="polite">
-{{- if .OK}}<p class="flash flash-ok" role="status">{{.Flash.Message}}</p>{{else}}{{template "view-problem" .Flash}}{{end -}}
+{{- if .OK}}<p class="flash flash-ok" role="status">{{.Flash.Message}}</p>{{with .Flash.Note}}
+<p class="note">{{.}}</p>{{end}}{{else}}{{template "view-problem" .Flash}}{{end -}}
 </div>
 <div id="dialog" hx-swap-oob="true"></div>
 {{- end}}

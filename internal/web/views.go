@@ -36,6 +36,8 @@ const (
 	noNameProblem      = "enter a name for the view"
 	longNameProblem    = "a view name may hold at most 100 characters"
 	twoNamesProblem    = "the form sent more than one name"
+	noFromProblem      = "the form doesn't say which view it was opened on; close it and open New view… again"
+	badSwitchProblem   = "the form sent the switch box more than once"
 	invalidNameProblem = `a view name is 1 to 100 of A-Z, a-z, 0-9, '.', '_' and '-', starts with a letter or digit, doesn't end with '.', and doesn't contain ".."`
 )
 
@@ -268,9 +270,14 @@ func redirect(w http.ResponseWriter, to string) error {
 	return nil
 }
 
+// viewbarStaleNote ends the flash of a create whose fresh viewbar couldn't
+// be read.
+const viewbarStaleNote = "the viewbar couldn't be refreshed; reload to see the new view"
+
 // viewProblem is the data of the view-problem fragment, which #flash shows.
 type viewProblem struct {
 	Message  string
+	Note     string // what to do next, or ""
 	Blockers []editor.Blocker
 	Atomic   *atomicErr
 }
@@ -367,22 +374,26 @@ func (u *ui) createView(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	if err := hiddenProblem(form, From, SwitchToIt); err != nil {
-		return err
-	}
 	f := newViewForm{
 		URL:    Views.URL().String(),
 		From:   hypermedia.FieldFrom(form, From),
 		Name:   form.Raw(ViewName),
 		Switch: hypermedia.FieldFrom(form, SwitchToIt),
 	}
-	// ViewName's FieldError quotes the value, so only its Rule is read.
+	// Every form problem re-renders the form. ViewName's FieldError quotes
+	// the value, so only its Rule is read.
 	if prob := form.Problem(ViewName); prob != nil {
-		f.Problems = []string{nameProblem(prob.Rule)}
-		return u.dialog(w, f)
+		f.Problems = append(f.Problems, nameProblem(prob.Rule))
+	} else if err := repo.ValidNewViewName(f.Name); err != nil {
+		f.Problems = append(f.Problems, invalidNameProblem)
 	}
-	if err := repo.ValidNewViewName(f.Name); err != nil {
-		f.Problems = []string{invalidNameProblem}
+	if form.Problem(From) != nil {
+		f.Problems = append(f.Problems, noFromProblem)
+	}
+	if form.Problem(SwitchToIt) != nil {
+		f.Problems = append(f.Problems, badSwitchProblem)
+	}
+	if len(f.Problems) > 0 {
 		return u.dialog(w, f)
 	}
 	open := openFrom(form)
@@ -402,11 +413,13 @@ func (u *ui) createView(w http.ResponseWriter, r *http.Request) error {
 	}
 	o, err := u.editor.Overview(r.Context(), false)
 	if err != nil {
-		// The view is created, so the answer still says so. The viewbar is
-		// left in place and reloads itself through views-changed, whose own
-		// request answers Overview's error, so it isn't lost.
+		// The view is created, so the answer still says so, and says to
+		// reload for a fresh viewbar. It sends no views-changed: the
+		// viewbar's own refresh would most likely fail the same way, and
+		// its error would replace this flash, the only word that the view
+		// exists.
+		done.Flash.Note = viewbarStaleNote
 		w.Header().Set("HX-Reswap", "none")
-		w.Header().Set("HX-Trigger", "views-changed")
 		return render(w, u.tmpl, http.StatusOK, "view-created", done)
 	}
 	bar := newViewbarView(o)

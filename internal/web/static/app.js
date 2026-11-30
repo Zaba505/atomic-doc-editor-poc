@@ -36,7 +36,11 @@
   // unchecked and disabled, so the form sends no switch: the view is created
   // and the user is told to save first. When B is reset, both are restored,
   // the box to whether it was checked before. A form swapped in later is
-  // brought in line by htmx:load.
+  // brought in line by htmx:load. switchChoice keeps that choice across a
+  // form the server re-renders while B is unsaved: the disabled box sent no
+  // switch, so the re-rendered box is unchecked whatever the user chose.
+  let switchChoice = null;
+
   function syncViewControls() {
     const unsaved = buffer === "unsaved";
     document.querySelectorAll("#viewbar button.switch").forEach(function (button) {
@@ -50,7 +54,10 @@
     });
     document.querySelectorAll('form.view-new input[type="checkbox"][name="switch"]').forEach(function (box) {
       if (unsaved && !box.hasAttribute("data-was-checked")) {
-        box.setAttribute("data-was-checked", box.checked ? "true" : "false");
+        if (switchChoice === null) {
+          switchChoice = box.checked;
+        }
+        box.setAttribute("data-was-checked", switchChoice ? "true" : "false");
         box.checked = false;
         box.disabled = true;
       } else if (!unsaved && box.hasAttribute("data-was-checked")) {
@@ -59,6 +66,9 @@
         box.disabled = false;
       }
     });
+    if (!unsaved) {
+      switchChoice = null;
+    }
   }
 
   // openPath is the open file's path, from the editor's #open-path, or ""

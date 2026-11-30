@@ -554,9 +554,10 @@ func TestCreateView(t *testing.T) {
 	t.Run("a name ValidNewViewName refuses is a 422, without CreateView", func(t *testing.T) {
 		ed := &fakeEditor{}
 		h := newSite(t, ed)
-		for _, name := range []string{"a\tb", "é", "-lead", "a..b", strings.Repeat("a", 101), "trail.", ""} {
+		rule := `a view name is 1 to 100 of A-Z, a-z, 0-9, '.', '_' and '-', starts with a letter or digit, doesn't end with '.', and doesn't contain ".."`
+		for _, name := range []string{"a\tb", "é", "-lead", "a..b", "trail."} {
 			w := sendForm(t, h, http.MethodPost, "/views", createFields(name, true, ""))
-			requireDialog(t, w, name, true, "")
+			requireDialog(t, w, name, true, rule)
 			require.NotContains(t, html.UnescapeString(problemDiv.FindStringSubmatch(w.Body.String())[1]), "repo:")
 		}
 		w := sendForm(t, h, http.MethodPost, "/views", createFields("-lead", false, ""))
@@ -704,17 +705,27 @@ func TestCreateView(t *testing.T) {
 		w := sendForm(t, newSite(t, ed), http.MethodPost, "/views", createFields("draft", false, ""))
 		require.Equal(t, http.StatusOK, w.Code)
 		require.Equal(t, "none", w.Header().Get("HX-Reswap"))
-		require.Equal(t, "views-changed", w.Header().Get("HX-Trigger"))
+		require.Empty(t, w.Header().Get("HX-Trigger"))
 		body := w.Body.String()
 		require.NotContains(t, body, `id="viewbar"`)
-		require.Equal(t, "Created draft view draft from feature", text(oobFlash.FindStringSubmatch(body)[1]))
+		require.Equal(t, "Created draft view draft from feature the viewbar couldn't be refreshed; reload to see the new view", text(oobFlash.FindStringSubmatch(body)[1]))
 		require.Len(t, oobDialog.FindAllString(body, -1), 1)
 	})
 
-	t.Run("a missing from is a 400", func(t *testing.T) {
+	t.Run("a missing from or a repeated switch is a 422 into #dialog", func(t *testing.T) {
 		ed := &fakeEditor{}
-		w := sendForm(t, newSite(t, ed), http.MethodPost, "/views", []field{{"name", "draft"}})
-		require.Equal(t, http.StatusBadRequest, w.Code)
+		h := newSite(t, ed)
+		w := sendForm(t, h, http.MethodPost, "/views", []field{{"name", "draft"}, {"switch", "on"}})
+		require.Equal(t, http.StatusUnprocessableEntity, w.Code)
+		require.Equal(t, "#dialog", w.Header().Get("HX-Retarget"))
+		require.Equal(t, "innerHTML", w.Header().Get("HX-Reswap"))
+		body := w.Body.String()
+		require.Equal(t, "draft", nameInput.FindStringSubmatch(body)[1])
+		require.Equal(t, " checked", switchBox.FindStringSubmatch(body)[1])
+		require.Contains(t, text(problemDiv.FindStringSubmatch(body)[1]), "the form doesn't say which view it was opened on")
+
+		w = sendForm(t, h, http.MethodPost, "/views", []field{{"name", "draft"}, {"from", "feature"}, {"switch", "on"}, {"switch", "on"}})
+		requireDialog(t, w, "draft", false, "the form sent the switch box more than once")
 		require.Empty(t, ed.creates())
 	})
 }
