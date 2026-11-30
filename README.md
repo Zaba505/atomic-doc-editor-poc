@@ -35,7 +35,7 @@ The design is in [docs/design.md](docs/design.md). Contributors should read
 ## Requirements
 
 - **Linux or macOS.** Windows isn't supported.
-- **Go**, the version named in [`go.mod`](go.mod) (currently 1.27.0).
+- **Go**, the version named in [`go.mod`](go.mod).
 - **The atomic CLI 0.22.x**, either on your `PATH` or at the absolute path in
   `DOCEDIT_ATOMIC`. Check it with:
 
@@ -92,18 +92,25 @@ https://<tenant>.atomic.storage/workspaces/<workspace>/projects/<project>[/code]
 - No userinfo (`<name>@` before the host), no query (`?`), no fragment (`#`), no
   `%` and no trailing slash.
 
-**The working directory.** `DOCEDIT_WORKDIR` is where the working copy lives. A
-relative path is taken from the directory you start the editor in.
+**The working directory.** `DOCEDIT_WORKDIR` is where the working copy lives.
+It must be outside every Git checkout, this repository included, so use an
+absolute path such as `$HOME/atomic/<project>`. A relative path is taken from
+the directory you start the editor in, which with `go run` is this checkout.
 
 - **First start.** When the directory doesn't exist, or is empty, the editor
   clones the project into it, on the view `DOCEDIT_VIEW` (`dev` unless you set
-  it). The directory can't be inside a Git checkout. If the clone fails, times
-  out or you press Ctrl-C, the editor removes the partial clone. If the remote
-  has no such view, it lists the views it has and stops.
+  it). Missing parent directories are created. The directory can't be inside a
+  Git checkout. If the clone fails, times out or you press Ctrl-C, the editor
+  removes the partial clone. If the remote has no such view, it lists the views
+  it has and stops.
 - **Later starts.** The editor checks that the directory is an Atomic working
   copy of exactly that project, rooted at the directory itself, with a remote
   named `origin` that points at the project. It then opens whichever view the
-  working copy is on; `DOCEDIT_VIEW` is used only when cloning.
+  working copy is on; `DOCEDIT_VIEW` is used only when cloning. A directory
+  that isn't empty and fails these checks is never changed or removed. The
+  editor stops and says why; when a setting is at fault, such as a directory
+  that isn't a working copy or is a clone of another project, the line names
+  `DOCEDIT_WORKDIR` or `DOCEDIT_PROJECT_URL` and the exit status is 78.
 
 ## The startup lines
 
@@ -140,7 +147,8 @@ check it before you proceed:
 
 1. Open the browser's certificate viewer from the warning page.
 2. Compare the certificate's SHA-256 fingerprint with the one on the second
-   startup line.
+   startup line. Browsers write it differently, with colons, spaces or none, in
+   upper or lower case; only the hex digits have to match.
 3. If they match, proceed.
 
 The editor never sends HSTS (`Strict-Transport-Security`), so the browser lets
@@ -151,38 +159,47 @@ The editor listens only on loopback addresses: `DOCEDIT_ADDR` must be
 
 ## Settings
 
-Every setting is an environment variable. All problems are reported at once,
-one `config <NAME>: ...` line each, and the editor exits with status 78.
+Every setting is an environment variable. Problems with the values are all
+reported at once, one `atomic-doc-editor: config <NAME>: ...` line each, and
+the editor exits with status 78. Checks that need atomic or the working copy
+come later and stop startup one at a time, with the same kind of line: a
+`DOCEDIT_IDENTITY` naming a missing identity, or a `DOCEDIT_WORKDIR` that isn't
+a clone of the project.
 
 | Variable | Default | Allowed values |
 |---|---|---|
 | `DOCEDIT_PROJECT_URL` | required | an atomic.storage project URL, as in [Running](#running) |
 | `DOCEDIT_WORKDIR` | required | a non-empty path; a relative one is taken from the current directory |
-| `DOCEDIT_VIEW` | `dev` | 1 to 100 of `A-Z`, `a-z`, `0-9`, `.`, `_` and `-`, starting with a letter or digit. Used only when cloning |
+| `DOCEDIT_VIEW` | `dev` | 1 to 100 characters from `A-Z`, `a-z`, `0-9`, `.`, `_` and `-`, starting with a letter or digit. Used only when cloning |
 | `DOCEDIT_ATOMIC` | `atomic`, found on `PATH` | an absolute path to a file that exists |
 | `DOCEDIT_IDENTITY` | the default identity | an identity name: non-empty, not starting with `-`, no control characters. It must exist, see [Identity](#identity) |
-| `DOCEDIT_ADDR` | `127.0.0.1:8443` | `host:port`, where the host is `localhost` or a loopback IP. Port 0 is refused |
+| `DOCEDIT_ADDR` | `127.0.0.1:8443` | `host:port`, where the host is `localhost` or a loopback IP; an IPv6 host goes in brackets, as in `[::1]:8443`. Port 0 is refused |
 | `DOCEDIT_MAX_FILE_BYTES` | `1048576` (1 MiB) | from `1024` (1 KiB) to `10485760` (10 MiB). A larger file opens read-only, with no text |
 | `DOCEDIT_CLI_TIMEOUT` | `60s` | a Go duration, greater than 0 |
 | `DOCEDIT_PUSH_TIMEOUT` | `5m` | a Go duration, greater than 0 |
 | `DOCEDIT_CLONE_TIMEOUT` | `15m` | a Go duration, greater than 0 |
-| `DOCEDIT_REQUEST_TIMEOUT` | `60s` | a whole number of seconds, at least `1s`. Passed to atomic as its network request timeout |
+| `DOCEDIT_REQUEST_TIMEOUT` | `60s` | a Go duration that is a whole number of seconds, at least `1s`: `90s` or `2m`, not `1500ms` or `60`. Passed to atomic as its network request timeout |
 | `DOCEDIT_READ_HEADER_TIMEOUT` | `2s` | a Go duration, not negative |
 | `DOCEDIT_READ_TIMEOUT` | `30s` | a Go duration, not negative |
 | `DOCEDIT_WRITE_TIMEOUT` | the push timeout plus `1m` | a Go duration, longer than `DOCEDIT_PUSH_TIMEOUT` |
 | `DOCEDIT_IDLE_TIMEOUT` | `120s` | a Go duration, not negative |
 | `DOCEDIT_MAX_HEADER_BYTES` | `1048576` (1 MiB) | greater than 0 |
 
-A Go duration is a number with a unit, such as `90s`, `5m` or `1h30m`.
+A Go duration is a number with a unit, such as `90s`, `5m` or `1h30m`. For the
+read, read-header and idle timeouts, `0` means what it means to Go's
+`http.Server`: no read timeout, and read-header and idle fall back to the read
+timeout.
 
 Three more variables matter:
 
 - **`HOME`** is required and must be an absolute path. atomic finds your
   identity under it.
 - **`HUMUS_SHUTDOWN_GRACE_PERIOD`** (default `10s`) and
-  **`HUMUS_SHUTDOWN_DRAIN_DELAY`** (default: no drain, so Ctrl-C stops the
-  editor at once) belong to [humus](https://github.com/z5labs/humus), the
-  framework the editor is built on, and work as humus documents them.
+  **`HUMUS_SHUTDOWN_DRAIN_DELAY`** (default: no drain) belong to
+  [humus](https://github.com/z5labs/humus), the framework the editor is built
+  on, and take Go durations; see humus's package documentation. With no drain,
+  Ctrl-C starts shutting down at once, and the grace period is the longest that
+  shutdown may take.
 
 ## Identity
 
@@ -207,7 +224,9 @@ exit 78. Run `atomic identity list` to see the identities you have.
   in the current view, and can switch to it straight away.
 - **Switch views.** Pick a view and click Switch. A switch is refused while the
   changes panel lists any file, untracked files included, so a switch can never
-  overwrite or lose your work. Record your changes, or undo them, first.
+  overwrite or lose your work. Record your changes first. The editor records
+  tracked files only and can't delete files, so move, delete or ignore an
+  untracked file from a terminal.
 - **Push.** "Push…" opens a confirmation that lists what will be sent: Atomic
   pushes the whole chain of the current view, root first, so unpushed changes
   in its parent views go too. Confirm sends it to `origin`.
@@ -225,7 +244,7 @@ exit 78. Run `atomic identity list` to see the identities you have.
 - **A first start that was killed mid-clone** (for example with `kill -9`)
   can't clean up after itself. Delete the working directory, then start again.
 - **Empty files can't be recorded.** Atomic 0.22 can record emptying a file as
-  deleting it, so keep at least one line.
+  deleting it, so the editor saves a zero-byte file but refuses to record it.
 - **Files with mixed line endings**, or any lone carriage return, open
   read-only. Files with only LF or only CRLF line endings are kept exactly.
 - **Linux and macOS only.**
