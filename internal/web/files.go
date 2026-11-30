@@ -186,7 +186,7 @@ func (u *ui) file(w http.ResponseWriter, r *http.Request) error {
 	if isFragment(r) {
 		return render(w, u.tmpl, http.StatusOK, "editor", view)
 	}
-	page, err := u.fullPage(r, &view)
+	page, err := u.fullPage(r, &view, false)
 	if err != nil {
 		return u.fail(w, r, err)
 	}

@@ -47,6 +47,7 @@ func TestPackageBoundary(t *testing.T) {
 		"Views": true, "CurrentView": true, "Push": true, "Asset": true, "Static": true,
 		"AllViews": true, "Switched": true, "Closed": true,
 		"Content": true, "Base": true, "View": true, "Message": true, // the editor's and record form's fields
+		"NewView": true, "From": true, "To": true, "OpenField": true, "ViewName": true, "SwitchToIt": true, // the view forms' path and fields
 		"ErrNoSetup": true, "ErrInvalidOptions": true, "errNoAsset": true,
 		"errNoSession": true, "errNotHTMX": true, "errCrossOrigin": true,
 	}
@@ -115,7 +116,7 @@ func TestEditorInterface(t *testing.T) {
 	for i := range typ.NumMethod() {
 		methods = append(methods, typ.Method(i).Name)
 	}
-	require.Equal(t, []string{"Changes", "Open", "Record", "Save", "Tree"}, methods)
+	require.Equal(t, []string{"Changes", "CreateView", "Open", "Overview", "Record", "Save", "SwitchView", "Tree"}, methods)
 
 	open, ok := typ.MethodByName("Open")
 	require.True(t, ok)
@@ -129,6 +130,15 @@ func TestEditorInterface(t *testing.T) {
 	record, ok := typ.MethodByName("Record")
 	require.True(t, ok)
 	require.Equal(t, reflect.TypeFor[func(context.Context, editor.RecordRequest) (editor.Recorded, error)](), record.Type)
+	overview, ok := typ.MethodByName("Overview")
+	require.True(t, ok)
+	require.Equal(t, reflect.TypeFor[func(context.Context, bool) (editor.Overview, error)](), overview.Type)
+	switchView, ok := typ.MethodByName("SwitchView")
+	require.True(t, ok)
+	require.Equal(t, reflect.TypeFor[func(context.Context, editor.SwitchRequest) (editor.Switched, error)](), switchView.Type)
+	createView, ok := typ.MethodByName("CreateView")
+	require.True(t, ok)
+	require.Equal(t, reflect.TypeFor[func(context.Context, editor.CreateViewRequest) (editor.CreatedView, error)](), createView.Type)
 }
 
 func TestOptionsFields(t *testing.T) {

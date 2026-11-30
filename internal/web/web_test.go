@@ -41,12 +41,22 @@ type fakeEditor struct {
 	recorded   editor.Recorded
 	recordErr  error
 
+	overview    editor.Overview
+	overviewErr error
+	switched    editor.Switched
+	switchErr   error
+	created     editor.CreatedView
+	createErr   error
+
 	mu          sync.Mutex
 	calls       int
 	opened      []workspace.Path
 	saveCalls   []editor.SaveRequest
 	changeCalls int
 	recordCalls []editor.RecordRequest
+	overviews   []bool
+	switchCalls []editor.SwitchRequest
+	createCalls []editor.CreateViewRequest
 }
 
 func (f *fakeEditor) Tree(context.Context) (editor.TreeView, error) {
@@ -82,6 +92,47 @@ func (f *fakeEditor) Record(_ context.Context, req editor.RecordRequest) (editor
 	defer f.mu.Unlock()
 	f.recordCalls = append(f.recordCalls, req)
 	return f.recorded, f.recordErr
+}
+
+func (f *fakeEditor) Overview(_ context.Context, allViews bool) (editor.Overview, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.overviews = append(f.overviews, allViews)
+	o := f.overview
+	o.AllViews = allViews
+	return o, f.overviewErr
+}
+
+func (f *fakeEditor) SwitchView(_ context.Context, req editor.SwitchRequest) (editor.Switched, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.switchCalls = append(f.switchCalls, req)
+	return f.switched, f.switchErr
+}
+
+func (f *fakeEditor) CreateView(_ context.Context, req editor.CreateViewRequest) (editor.CreatedView, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.createCalls = append(f.createCalls, req)
+	return f.created, f.createErr
+}
+
+func (f *fakeEditor) overviewCalls() []bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.overviews)
+}
+
+func (f *fakeEditor) switches() []editor.SwitchRequest {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.switchCalls)
+}
+
+func (f *fakeEditor) creates() []editor.CreateViewRequest {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.createCalls)
 }
 
 func (f *fakeEditor) changesCalls() int {
@@ -322,7 +373,7 @@ func TestWrongMethods(t *testing.T) {
 func TestUnservedPaths(t *testing.T) {
 	t.Parallel()
 	h := newSite(t, &fakeEditor{})
-	for _, target := range []string{"/views", "/nope"} {
+	for _, target := range []string{"/views/nope", "/nope"} {
 		w := serve(t, h, http.MethodGet, target, nil)
 		require.Equal(t, http.StatusNotFound, w.Code, target)
 	}
@@ -402,7 +453,7 @@ var (
 
 func TestLayout(t *testing.T) {
 	t.Parallel()
-	h := newSite(t, &fakeEditor{tree: sampleTree(t)})
+	h := newSite(t, &fakeEditor{tree: sampleTree(t), overview: sampleOverview()})
 	body := serve(t, h, http.MethodGet, "/", nil).Body.String()
 
 	m := htmxConfigMeta.FindStringSubmatch(body)
