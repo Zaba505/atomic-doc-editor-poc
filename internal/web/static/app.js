@@ -5,7 +5,8 @@
 // It owns B, the buffer state of the open file (design §5.3): "saved" or
 // "unsaved". B lives only here and is never sent to the server. The page
 // works without this file; it adds the unsaved-changes guards, the open
-// file's checkbox in #changes, and Ctrl+S.
+// file's checkbox in #changes, the viewbar's Switch button and the new-view
+// form's "switch to it" box, the dialog's close control, and Ctrl+S.
 "use strict";
 
 (function () {
@@ -26,6 +27,48 @@
       indicator.hidden = buffer !== "unsaved";
     }
     syncOpenBox();
+    syncViewControls();
+  }
+
+  // syncViewControls makes the viewbar's Switch button and the new-view
+  // form's "switch to it" box follow B (design §5.3). While B is unsaved the
+  // button is disabled with the title "save or reload first", and the box is
+  // unchecked and disabled, so the form sends no switch: the view is created
+  // and the user is told to save first. When B is reset, both are restored,
+  // the box to whether it was checked before. A form swapped in later is
+  // brought in line by htmx:load. switchChoice keeps that choice across a
+  // form the server re-renders while B is unsaved: the disabled box sent no
+  // switch, so the re-rendered box is unchecked whatever the user chose.
+  let switchChoice = null;
+
+  function syncViewControls() {
+    const unsaved = buffer === "unsaved";
+    document.querySelectorAll("#viewbar button.switch").forEach(function (button) {
+      if (unsaved) {
+        button.disabled = true;
+        button.title = "save or reload first";
+      } else if (button.title === "save or reload first") {
+        button.disabled = false;
+        button.removeAttribute("title");
+      }
+    });
+    document.querySelectorAll('form.view-new input[type="checkbox"][name="switch"]').forEach(function (box) {
+      if (unsaved && !box.hasAttribute("data-was-checked")) {
+        if (switchChoice === null) {
+          switchChoice = box.checked;
+        }
+        box.setAttribute("data-was-checked", switchChoice ? "true" : "false");
+        box.checked = false;
+        box.disabled = true;
+      } else if (!unsaved && box.hasAttribute("data-was-checked")) {
+        box.checked = box.getAttribute("data-was-checked") === "true";
+        box.removeAttribute("data-was-checked");
+        box.disabled = false;
+      }
+    });
+    if (!unsaved) {
+      switchChoice = null;
+    }
   }
 
   // openPath is the open file's path, from the editor's #open-path, or ""
@@ -209,6 +252,26 @@
     }
   });
 
+  // Content htmx adds, such as a refreshed viewbar or the new-view form in
+  // #dialog, follows B as soon as it is in the page.
+  document.addEventListener("htmx:load", function () {
+    syncViewControls();
+  });
+
+  // Clicking any element with data-dialog-close, such as the new-view
+  // form's Close button, empties #dialog.
+  document.addEventListener("click", function (evt) {
+    const el = evt.target;
+    if (!(el instanceof Element) || !el.closest("[data-dialog-close]")) {
+      return;
+    }
+    const dialog = document.getElementById("dialog");
+    if (dialog) {
+      evt.preventDefault();
+      dialog.replaceChildren();
+    }
+  });
+
   // Ctrl+S, or Cmd+S, saves through htmx when the open file has a Save
   // button, and never opens the browser's own save dialog.
   document.addEventListener("keydown", function (evt) {
@@ -224,7 +287,8 @@
     }
   });
 
-  // On page load, the open file's box follows B, which a full page renders
-  // saved.
+  // On page load, the open file's box and the view controls follow B, which
+  // a full page renders saved.
   syncOpenBox();
+  syncViewControls();
 })();

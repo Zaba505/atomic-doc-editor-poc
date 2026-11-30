@@ -73,6 +73,9 @@ type Editor interface {
 	Save(ctx context.Context, req editor.SaveRequest) (editor.OpenFile, error)
 	Changes(ctx context.Context) (editor.ChangesView, error)
 	Record(ctx context.Context, req editor.RecordRequest) (editor.Recorded, error)
+	Overview(ctx context.Context, allViews bool) (editor.Overview, error)
+	SwitchView(ctx context.Context, req editor.SwitchRequest) (editor.Switched, error)
+	CreateView(ctx context.Context, req editor.CreateViewRequest) (editor.CreatedView, error)
 }
 
 // Options are New's dependencies and the run's display labels. Every field is
@@ -137,6 +140,10 @@ func New(s *humus.Setup, o Options) (http.Handler, error) {
 		hypermedia.NewRoute(http.MethodGet, TreePath, ui.tree),
 		hypermedia.NewRoute(http.MethodGet, Changes, ui.changes),
 		hypermedia.NewRoute(http.MethodPost, Changes, ui.record),
+		hypermedia.NewRoute(http.MethodGet, Views, ui.views),
+		hypermedia.NewRoute(http.MethodPost, Views, ui.createView),
+		hypermedia.NewRoute(http.MethodPut, CurrentView, ui.switchView),
+		hypermedia.NewRoute(http.MethodGet, NewView, ui.newView),
 		hypermedia.NewRoute(http.MethodGet, Static, serveStatic(StaticFiles())),
 	})
 	if err != nil {
@@ -177,26 +184,19 @@ type pageView struct {
 	Project    string
 	WorkDir    string
 	Warnings   []string
+	Viewbar    viewbarView
+	Banner     viewsBanner
+	Notices    notices
 	Tree       treeView
 	Editor     *editorView // the open file, or nil
 	Changes    changesView
+	Dialog     *newViewForm // the new-view form in #dialog, or nil
 }
 
-func (u *ui) page(tree treeView, changes changesView) pageView {
-	return pageView{
-		HTMXConfig: htmxConfig,
-		HomeURL:    Home.URL().String(),
-		Project:    u.project,
-		WorkDir:    u.workDir,
-		Warnings:   u.warnings,
-		Tree:       tree,
-		Changes:    changes,
-	}
-}
-
-// home serves GET /: always the full page, with no file open.
+// home serves GET /: always the full page, with no file open, and the
+// notices a switch redirect asked for.
 func (u *ui) home(w http.ResponseWriter, r *http.Request) error {
-	page, err := u.fullPage(r, nil)
+	page, err := u.fullPage(r, nil, false)
 	if err != nil {
 		return u.fail(w, r, err)
 	}
@@ -204,9 +204,12 @@ func (u *ui) home(w http.ResponseWriter, r *http.Request) error {
 }
 
 // fullPage is the full page with open as the open file, or with no file
-// open when open is nil. The changes panel ticks the open file's box
-// when it is recordable (#23's planner note): only this full page knows F.
-func (u *ui) fullPage(r *http.Request, open *editorView) (pageView, error) {
+// open when open is nil, and the viewbar showing every view when all is
+// set. The changes panel ticks the open file's box when it is recordable
+// (#23's planner note): only this full page knows F. The page says what a
+// switch redirect's switched and closed ask it to, when its Overview
+// vouches for them.
+func (u *ui) fullPage(r *http.Request, open *editorView, all bool) (pageView, error) {
 	tv, err := u.editor.Tree(r.Context())
 	if err != nil {
 		return pageView{}, err
@@ -215,13 +218,27 @@ func (u *ui) fullPage(r *http.Request, open *editorView) (pageView, error) {
 	if err != nil {
 		return pageView{}, err
 	}
+	o, err := u.editor.Overview(r.Context(), all)
+	if err != nil {
+		return pageView{}, err
+	}
 	var checked []string
 	if open != nil {
 		checked = []string{open.Path}
 	}
-	page := u.page(newTreeView(tv), newChangesView(cv, checked, ""))
-	page.Editor = open
-	return page, nil
+	return pageView{
+		HTMXConfig: htmxConfig,
+		HomeURL:    Home.URL().String(),
+		Project:    u.project,
+		WorkDir:    u.workDir,
+		Warnings:   u.warnings,
+		Viewbar:    newViewbarView(o),
+		Banner:     newViewsBanner(o, u.workDir),
+		Notices:    readNotices(r, o),
+		Tree:       newTreeView(tv),
+		Editor:     open,
+		Changes:    newChangesView(cv, checked, ""),
+	}, nil
 }
 
 // tree serves GET /tree: the tree fragment for htmx, the full page otherwise.

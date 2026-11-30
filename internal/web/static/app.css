@@ -352,3 +352,89 @@ body {
   border: 0;
   background: none;
 }
+
+/* The viewbar (design §5.2): the view select, New view…, the push state and
+   the identity, in the header. */
+#viewbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 0.75rem;
+  align-items: baseline;
+  flex-basis: 100%;
+}
+
+#viewbar .switch-form {
+  display: inline-flex;
+  gap: 0.4rem;
+  align-items: baseline;
+  margin: 0;
+}
+
+#viewbar .push-state,
+#viewbar .identity {
+  color: #555;
+  font-size: 0.9em;
+}
+
+#viewbar .identity {
+  flex-basis: 100%;
+  margin: 0;
+}
+
+#banner .no-identity {
+  margin: 0;
+  padding: 0.4rem 1rem;
+  background: #fff4ce;
+  border-bottom: 1px solid #e8d48a;
+}
+
+.flash-note {
+  margin: 0.25rem 0 0;
+  padding: 0.4rem 0.75rem;
+  border: 1px solid #c9c9d1;
+  border-radius: 4px;
+  background: #f2f2f5;
+}
+
+.flash-error .blockers {
+  margin: 0.25rem 0 0;
+  padding-left: 1.25rem;
+}
+
+.flash-error .path {
+  font-family: ui-monospace, monospace;
+}
+
+/* The new-view form in #dialog. */
+#dialog .view-new {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  max-width: 32rem;
+}
+
+#dialog .view-new h2 {
+  margin: 0;
+  font-size: 1rem;
+}
+
+#dialog .view-new .help {
+  margin: 0;
+  color: #555;
+}
+
+#dialog .view-new .problem {
+  padding: 0.4rem 0.6rem;
+  border: 1px solid #e0a3a3;
+  border-radius: 4px;
+  background: #fdecec;
+}
+
+#dialog .view-new .problem p {
+  margin: 0;
+}
+
+#dialog .dialog-actions {
+  display: flex;
+  gap: 0.5rem;
+}
