@@ -118,13 +118,14 @@ func initService(ctx context.Context, s *humus.Setup, h Host, out io.Writer) (hu
 	}
 	s.OnStop(func(context.Context) error { return root.Close() })
 
-	// Step 9.
+	// Step 9. Its errors, like step 13's, are plain whatever their cause,
+	// so no setting is ever blamed for them: %v drops the chain.
 	files, err := workspace.New(root, settings.MaxFileBytes, maxEntries)
 	if err != nil {
-		return nil, fmt.Errorf("couldn't set up the working copy's files: %w", err)
+		return nil, fmt.Errorf("couldn't set up the working copy's files: %v", err)
 	}
 	if _, err := files.SweepTemps(); err != nil {
-		return nil, fmt.Errorf("couldn't remove the editor's leftover temporary files: %w", err)
+		return nil, fmt.Errorf("couldn't remove the editor's leftover temporary files: %v", err)
 	}
 
 	// Step 10.
@@ -147,12 +148,12 @@ func initService(ctx context.Context, s *humus.Setup, h Host, out io.Writer) (hu
 	// Step 13.
 	cert, err := selfsigned.New(h.Random, h.Now(), settings.CertHosts)
 	if err != nil {
-		return nil, fmt.Errorf("couldn't make the certificate: %w", err)
+		return nil, fmt.Errorf("couldn't make the certificate: %v", err)
 	}
 	httpSettings := settings.HTTP
 	httpSettings.TLS = &tls.Config{Certificates: []tls.Certificate{cert}}
 	if err := httpserver.CheckTLS(httpSettings.TLS); err != nil {
-		return nil, fmt.Errorf("couldn't serve the certificate: %w", err)
+		return nil, fmt.Errorf("couldn't serve the certificate: %v", err)
 	}
 
 	// Step 14. A signal cancels ctx at once; mutations keep running until

@@ -38,7 +38,7 @@ const (
 
 // serviceSeed seeds the Host's random source, so the session token is
 // known: it is the first 32 bytes the source gives.
-var serviceSeed = [32]byte{'a', 't', 'o', 'm', 'i', 'c'}
+func serviceSeed() [32]byte { return [32]byte{'a', 't', 'o', 'm', 'i', 'c'} }
 
 // serviceRun is one start of the whole app inside a synctest bubble.
 type serviceRun struct {
@@ -46,6 +46,7 @@ type serviceRun struct {
 	script *atomicclitest.Script
 	env    map[string]string
 	start  time.Time
+	addr   string // DOCEDIT_ADDR, or its default
 	proc   *bedrocktest.Process
 	status <-chan bedrock.ExitStatus
 }
@@ -91,7 +92,7 @@ func startService(t *testing.T, o serviceOptions) *serviceRun {
 		Files:     th.Filesystem(),
 		Roots:     app.OSRoots{},
 		Programs:  script,
-		Random:    rand.NewChaCha8(serviceSeed),
+		Random:    rand.NewChaCha8(serviceSeed()),
 		Now:       func() time.Time { return start },
 	}
 	if o.host != nil {
@@ -110,11 +111,16 @@ func startService(t *testing.T, o serviceOptions) *serviceRun {
 		delete(env, name)
 	}
 
+	addr := serviceAddr
+	if a, ok := env["DOCEDIT_ADDR"]; ok {
+		addr = a
+	}
+
 	proc, status := httpservertest.Start(t, host, app.Init,
 		humustest.WithApp(humus.WithDrain(nil)),
 		humustest.WithEnv(env),
 	)
-	return &serviceRun{th: th, script: script, env: env, start: start, proc: proc, status: status}
+	return &serviceRun{th: th, script: script, env: env, start: start, addr: addr, proc: proc, status: status}
 }
 
 // exit waits for the app to exit on its own and returns its status.
@@ -123,11 +129,11 @@ func (r *serviceRun) exit(t *testing.T) bedrock.ExitStatus {
 	return <-r.status
 }
 
-// listening waits until the app listens on serviceAddr and has written its
-// startup lines.
+// listening waits until the app listens on its DOCEDIT_ADDR and has
+// written its startup lines.
 func (r *serviceRun) listening(t *testing.T) {
 	t.Helper()
-	<-r.th.Listening(serviceAddr)
+	<-r.th.Listening(r.addr)
 	// Init writes the startup lines after it listens; once every goroutine
 	// is blocked, the app is waiting in Accept and they are written.
 	synctest.Wait()
@@ -168,7 +174,7 @@ func (r *serviceRun) done(t *testing.T) {
 func serviceToken(t *testing.T) string {
 	t.Helper()
 	token := make([]byte, 32)
-	_, err := rand.NewChaCha8(serviceSeed).Read(token)
+	_, err := rand.NewChaCha8(serviceSeed()).Read(token)
 	require.NoError(t, err)
 	return web.TokenText(token)
 }
@@ -309,7 +315,7 @@ func requireStartupLines(t *testing.T, r *serviceRun, view string) {
 	lines := r.stderrLines(t)
 	require.GreaterOrEqual(t, len(lines), 2)
 	token := serviceToken(t)
-	require.Equal(t, "atomic-doc-editor: open https://"+serviceAddr+"/?token="+token+"  (project "+serviceRemote+", view "+view+")", lines[len(lines)-2])
+	require.Equal(t, "atomic-doc-editor: open https://"+r.addr+"/?token="+token+"  (project "+serviceRemote+", view "+view+")", lines[len(lines)-2])
 	require.Regexp(t, fingerprint, lines[len(lines)-1])
 	require.Equal(t, 1, strings.Count(r.proc.Stderr(), token), "the token appears outside the link")
 }
@@ -509,6 +515,7 @@ func TestInitUnknownIdentity(t *testing.T) {
 			return strings.HasPrefix(l, "atomic-doc-editor: config DOCEDIT_IDENTITY:")
 		}), "stderr: %s", r.proc.Stderr())
 		require.NotContains(t, r.proc.Stderr(), "?token=")
+		require.Equal(t, []string{"atomic-doc-editor: config DOCEDIT_IDENTITY: atomic has no identity of that name; run `atomic identity list` to see the identities there are: repo: Atomic identity not found: repo: identity show: IdentityMissing (exit 3)"}, lines)
 		r.done(t)
 	})
 }
@@ -536,4 +543,26 @@ func TestInitWarnings(t *testing.T) {
 		r.stop(t)
 		r.done(t)
 	})
+}
+
+func TestInitLinkNamesTheConfiguredAddr(t *testing.T) {
+	t.Parallel()
+	for _, addr := range []string{"127.0.0.1:8443", "localhost:8443", "[::1]:8443"} {
+		t.Run(addr, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r := startService(t, serviceOptions{
+					env:    map[string]string{"DOCEDIT_ADDR": addr},
+					before: existingClone(t),
+					steps: func(th *humustest.Host) []atomicclitest.Step {
+						return append([]atomicclitest.Step{versionStep("atomic 0.22.1")}, verifySteps(th)...)
+					},
+				})
+				r.listening(t)
+				requireStartupLines(t, r, "dev")
+				r.stop(t)
+				r.done(t)
+			})
+		})
+	}
 }
