@@ -90,6 +90,7 @@ type viewbarView struct {
 	URL       string // its own refresh: /views, or /views?all=true
 	SwitchURL string
 	NewURL    string
+	PushURL   string
 	ToggleURL string // Show all views, or Show fewer views
 	All       bool
 	Current   string
@@ -104,6 +105,7 @@ func newViewbarView(o editor.Overview) viewbarView {
 		URL:       Views.URL().String(),
 		SwitchURL: CurrentView.URL().String(),
 		NewURL:    NewView.URL().String(),
+		PushURL:   Push.URL().String(),
 		ToggleURL: Views.URL().With(AllViews, true).String(),
 		All:       o.AllViews,
 		Current:   o.Current,

@@ -48,6 +48,11 @@ type fakeEditor struct {
 	created     editor.CreatedView
 	createErr   error
 
+	plan    editor.PushPlan
+	planErr error
+	pushed  editor.Pushed
+	pushErr error
+
 	mu          sync.Mutex
 	calls       int
 	opened      []workspace.Path
@@ -57,6 +62,8 @@ type fakeEditor struct {
 	overviews   []bool
 	switchCalls []editor.SwitchRequest
 	createCalls []editor.CreateViewRequest
+	planCalls   int
+	pushCalls   []editor.PushRequest
 }
 
 func (f *fakeEditor) Tree(context.Context) (editor.TreeView, error) {
@@ -115,6 +122,32 @@ func (f *fakeEditor) CreateView(_ context.Context, req editor.CreateViewRequest)
 	defer f.mu.Unlock()
 	f.createCalls = append(f.createCalls, req)
 	return f.created, f.createErr
+}
+
+func (f *fakeEditor) PushPlan(context.Context) (editor.PushPlan, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.planCalls++
+	return f.plan, f.planErr
+}
+
+func (f *fakeEditor) Push(_ context.Context, req editor.PushRequest) (editor.Pushed, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.pushCalls = append(f.pushCalls, req)
+	return f.pushed, f.pushErr
+}
+
+func (f *fakeEditor) pushPlans() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.planCalls
+}
+
+func (f *fakeEditor) pushes() []editor.PushRequest {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.pushCalls)
 }
 
 func (f *fakeEditor) overviewCalls() []bool {

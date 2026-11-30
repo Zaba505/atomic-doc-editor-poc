@@ -10,6 +10,7 @@
 <button type="submit" class="switch">Switch</button>
 </form>
 <button type="button" class="new-view" hx-get="{{.NewURL}}" hx-target="#dialog" hx-swap="innerHTML">New view…</button>
+<button type="button" class="push" hx-get="{{.PushURL}}" hx-target="#dialog" hx-swap="innerHTML">Push…</button>
 {{- with .Push}}
 <span class="push-state">push: {{template "push-state" .}}</span>
 {{- end}}
