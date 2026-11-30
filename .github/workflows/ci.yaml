@@ -39,6 +39,9 @@ jobs:
       - name: Vet
         run: go vet ./...
 
+      - name: Vet the interop suite
+        run: go vet -tags interop ./...
+
       - name: Test
         run: go test -race ./...
 
