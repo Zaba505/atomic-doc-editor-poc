@@ -191,3 +191,19 @@ func decodeIdentity(op string, b []byte) (IdentityDoc, error) {
 	}
 	return d, nil
 }
+
+// decodeChange decodes a change document, whose hash must be present.
+func decodeChange(op string, b []byte) (ChangeDoc, error) {
+	o, reason := decodeObject(b)
+	if reason != "" {
+		return ChangeDoc{}, schemaError(op, reason)
+	}
+	if !o.has([]string{"hash"}, nil) {
+		return ChangeDoc{}, schemaError(op, reasonMissing)
+	}
+	var d ChangeDoc
+	if err := json.Unmarshal(b, &d); err != nil {
+		return ChangeDoc{}, schemaError(op, reasonTypes)
+	}
+	return d, nil
+}
