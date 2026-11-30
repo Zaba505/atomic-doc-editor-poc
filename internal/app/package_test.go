@@ -172,9 +172,10 @@ func TestPackageShape(t *testing.T) {
 		}
 	}
 	require.Equal(t, map[string]bool{
-		"var _ humus.Network = Host{}":      true,
-		"var _ httpserver.Network = Host{}": true,
-		"var _ Files = host.OSFilesystem{}": true,
+		"var _ humus.Network = Host{}":             true,
+		"var _ httpserver.Network = Host{}":        true,
+		"var _ Files = host.OSFilesystem{}":        true,
+		"var _ bootstrap.Atomic = atomicAdapter{}": true,
 	}, checks)
 	require.Equal(t, []string{"Host.humus.IPNetwork"}, embeds)
 }
