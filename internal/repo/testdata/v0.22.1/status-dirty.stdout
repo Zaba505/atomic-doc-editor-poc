@@ -1,0 +1,35 @@
+{
+  "schema_version": 1,
+  "repository_root": "/tmp/golden/work/dirty",
+  "view": "dev",
+  "state": "LOSEUDDI5RFQNDGHMGN6AAGPYIQTPCC4GIZYWAWGBSHUHTP3D6HA",
+  "clean": false,
+  "needs_reindex": false,
+  "stale_index_count": 0,
+  "entries": [
+    {
+      "path": "a.txt",
+      "status": "modified",
+      "code": "M",
+      "details": null
+    },
+    {
+      "path": "b.txt",
+      "status": "deleted",
+      "code": "D",
+      "details": null
+    },
+    {
+      "path": "d.txt",
+      "status": "added",
+      "code": "A",
+      "details": null
+    },
+    {
+      "path": "u.txt",
+      "status": "untracked",
+      "code": "?",
+      "details": null
+    }
+  ]
+}

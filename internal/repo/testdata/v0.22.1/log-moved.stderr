@@ -1,0 +1,3 @@
+✗ Internal error: atomic:REPOSITORY: failed to open repository at /tmp/golden/work/moved: working-copy identity at '/tmp/golden/work/moved/.atomic/working_copy_id' requires writable migration: working-copy ID 01M8MYF4T2585EHQJYXPQ434PN belongs to a different canonical location (the directory may have been copied); rerun with a command that opens the repository for writing
+
+Hint: This appears to be a bug. Please report it at: https://github.com/atomicdotdev/atomic/issues

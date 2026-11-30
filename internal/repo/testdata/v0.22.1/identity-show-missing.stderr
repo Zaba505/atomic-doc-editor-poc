@@ -1,0 +1,3 @@
+✗ Identity not found: 'nosuch'
+
+Hint: Run 'atomic identity list' to see available identities, or 'atomic identity new <name>' to create one.

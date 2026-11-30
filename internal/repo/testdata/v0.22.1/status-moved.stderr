@@ -1,0 +1,1 @@
+✗ working-copy identity at '/tmp/golden/work/moved/.atomic/working_copy_id' requires writable migration: working-copy ID 01M8MYF4T2585EHQJYXPQ434PN belongs to a different canonical location (the directory may have been copied); rerun with a command that opens the repository for writing

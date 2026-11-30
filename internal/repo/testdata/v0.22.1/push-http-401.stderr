@@ -1,0 +1,5 @@
+✓ Connected
+✗ Failed to fetch remote metadata
+✗ Authentication failed for remote 'http://127.0.0.1:42563/workspaces/w/projects/p/code'
+
+Hint: Check your credentials. You may need to set up SSH keys or update your access token.

@@ -1,0 +1,11 @@
+{
+  "created_at": "2026-11-30T00:42:52.049183278+00:00",
+  "email": "golden@example.invalid",
+  "id": "DXIO4VAR7L74F6VFMWEGW7PU5VVZTB5Y476CI4BYCHBDJJD7YV2A",
+  "is_default": true,
+  "is_expired": false,
+  "name": "golden",
+  "public_key": "6YEVDXH2AF5PXLK6VGTNDNJSSR3V3V6OG62FUFSWUO3ANDPHOQ5Q",
+  "type": "user",
+  "usage": "personal"
+}

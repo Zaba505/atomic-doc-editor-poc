@@ -1,0 +1,10 @@
+{
+  "schema_version": 1,
+  "repository_root": "/tmp/golden/work/main",
+  "view": "dev",
+  "state": "G3IPDFV4YS3KGK23ROF6IDLP5FSMAF7KHURMIHUUVM4FZNJ4BYXQ",
+  "clean": true,
+  "needs_reindex": false,
+  "stale_index_count": 0,
+  "entries": []
+}

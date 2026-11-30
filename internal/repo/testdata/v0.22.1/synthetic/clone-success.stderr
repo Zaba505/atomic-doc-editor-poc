@@ -1,0 +1,19 @@
+# Synthetic sample: clone of view dev, three changes, into /tmp/golden/clones/success, stderr.
+# Not captured: only a real server produces it. Every line below the header is
+# what the atomic 0.22.1 source lines cited here print, with NO_COLOR=1 and the
+# progress UI hidden. Lines starting '# ' are this header and are not output.
+# Spinner finishes go to stderr when the progress UI is hidden: https://github.com/atomicdotdev/atomic/blob/bf9893adb57dccbaa8f7e14277e02d060d74bf53/atomic-cli/src/output/progress.rs#L232-L258
+# '✓ Repository initialized': https://github.com/atomicdotdev/atomic/blob/bf9893adb57dccbaa8f7e14277e02d060d74bf53/atomic-cli/src/commands/clone/command.rs#L991-L996
+# '✓ Connected': https://github.com/atomicdotdev/atomic/blob/bf9893adb57dccbaa8f7e14277e02d060d74bf53/atomic-cli/src/commands/clone/command.rs#L1016-L1022
+# '✓ Fetched from remote': https://github.com/atomicdotdev/atomic/blob/bf9893adb57dccbaa8f7e14277e02d060d74bf53/atomic-cli/src/commands/clone/command.rs#L1027-L1045
+# '✓ View 'dev' at …... (1 view in chain)': https://github.com/atomicdotdev/atomic/blob/bf9893adb57dccbaa8f7e14277e02d060d74bf53/atomic-cli/src/commands/clone/command.rs#L1119-L1136
+# '✓ Applied 3 changes to dev': https://github.com/atomicdotdev/atomic/blob/bf9893adb57dccbaa8f7e14277e02d060d74bf53/atomic-cli/src/commands/clone/command.rs#L1251-L1259
+# '✓ Remote 'origin' configured': https://github.com/atomicdotdev/atomic/blob/bf9893adb57dccbaa8f7e14277e02d060d74bf53/atomic-cli/src/commands/clone/command.rs#L1270-L1281
+# '✓ Search index built': https://github.com/atomicdotdev/atomic/blob/bf9893adb57dccbaa8f7e14277e02d060d74bf53/atomic-cli/src/commands/clone/command.rs#L1333-L1360
+✓ Repository initialized
+✓ Connected
+✓ Fetched from remote
+✓ View 'dev' at GL3AKD73YHMM... (1 view in chain)
+✓ Applied 3 changes to dev
+✓ Remote 'origin' configured
+✓ Search index built
