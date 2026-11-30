@@ -803,7 +803,9 @@ Golden samples live in `internal/repo/testdata/v0.22.1/` (section 9).
 ### 3.8 Exit codes, stderr and typed errors
 
 **Parsing stderr.**
-- The `✗ ` lines are collected in order.
+- A **`✗` line** is a stderr line whose text, after leading whitespace, starts with `✗`. Its text
+  is what follows the glyph, trimmed. `✓` and `⚠` lines are neither. The `✗` lines are collected
+  in order.
   - **`Message` is the last one.** It is the error main's renderer prints, and it comes after any
     stage lines [lab]. `sync_error_map` prints the stage line to stderr, then returns the error that
     main renders last [src: [`atomic-cli/src/commands/rpc.rs` L5281-L5336](https://github.com/atomicdotdev/atomic/blob/bf9893adb57dccbaa8f7e14277e02d060d74bf53/atomic-cli/src/commands/rpc.rs#L5281-L5336)].
@@ -811,13 +813,20 @@ Golden samples live in `internal/repo/testdata/v0.22.1/` (section 9).
     fetch remote metadata`, then `✗ Remote operation failed: Failed to connect: …` [lab].
 - **`Code`** is the first `atomic:([A-Z_]+):` in `Message`. That includes
   `Internal error: atomic:REPOSITORY: …`.
-- **`Hint`** is the line starting `Hint:`.
-- **Exit 2:** the argument-parser block (`error: … / got: … / usage:`) becomes the message.
+- **`Hint`** is the text after `Hint:` on the first line that starts with `Hint:` after leading
+  whitespace, trimmed, or `""` when there is none.
+- **Exit 2 with no `✗` line:** the argument-parser block (`error: … / got: … / usage:`) becomes
+  the message: stderr trimmed, its lines kept in order and joined with `\n`.
 - **Substring rules** match against `Message` and every `Stages` line.
 
-**Classification.** The rules run in order, and the first match wins. Rules 3 to 5 deliberately
-ignore the exit code, because the same condition exits differently depending on the command [lab].
-The substrings are atomic 0.22.1 texts.
+**Classification.** The rules run in order, and the first match wins. Rules 1 and 2 look at the
+runner's error; rules 3 to 23 apply only when it is an `*atomiccli.ExitError`, and any other runner
+error (`context.Canceled`, `atomiccli.ErrOutputLimit`, `atomiccli.ErrInvalidCmd`, …) is `Internal`
+with `Exit` −1. Rules 3 to 5 deliberately ignore the exit code, because the same condition exits
+differently depending on the command [lab]. "A line" is `Message` or any `Stages` line. `A + B`
+means one line contains both; `A, B` means some line contains either. A rule that names an atomic
+code (`CHANGE_REJECTED`, `VIEW`, …) compares it with `Code`, not as a substring. The substrings are
+atomic 0.22.1 texts.
 
 | # | Exit | Match | `repo.Kind` | Editor/UI meaning | Evidence |
 |---|---|---|---|---|---|
@@ -826,20 +835,20 @@ The substrings are atomic 0.22.1 texts.
 | 3 | any | `different canonical location` | `MovedWorkingCopy` | startup: exit 1 with advice | [lab]: `status` exit 3; `log`, `remote --verbose` exit 128 |
 | 4 | any | `Database already open` | `Locked` | 503 "another atomic process holds the repository" | [lab]: `status`, `view list` exit 3; `log`, `record` exit 128 |
 | 5 | any | `Identity not found`, or `does not match any identity` | `IdentityMissing` | "identity `<n>` doesn't exist on this machine" | [lab]: `record` exit 128; `identity show` exit 3; `push` exit 4 |
-| 6 | 1 | `CHANGE_REJECTED` + `Nothing to record` | `NothingToRecord` | 422 | [cli] |
-| 7 | 1 | `CHANGE_REJECTED` + `conflict markers` | `ConflictMarkers` | 422 | [cli] |
-| 8 | 1 | `PRECONDITION_FAILED` + `unrecorded changes` | `UnrecordedChanges` | 409 | [cli][lab] |
-| 9 | 1 | `VIEW` + `already exists` | `ViewExists` | 422 | [cli] |
-| 10 | 1 | `VIEW` + `not found` | `ViewNotFound` | 422 | [cli] |
-| 11 | 1, 2 | `INVALID_ARGUMENT`, or exit 2 | `InvalidArgument` | 422; 500 when the editor built the argv (a bug) | [cli][lab] |
+| 6 | 1 | Code `CHANGE_REJECTED` + `Nothing to record` | `NothingToRecord` | 422 | [cli] |
+| 7 | 1 | Code `CHANGE_REJECTED` + `conflict markers` | `ConflictMarkers` | 422 | [cli] |
+| 8 | 1 | Code `PRECONDITION_FAILED` + `unrecorded changes` | `UnrecordedChanges` | 409 | [cli][lab] |
+| 9 | 1 | Code `VIEW` + `already exists` | `ViewExists` | 422 | [cli] |
+| 10 | 1 | Code `VIEW` + `not found` | `ViewNotFound` | 422 | [cli] |
+| 11 | 1, 2 | Code `INVALID_ARGUMENT` at exit 1; anything at exit 2 | `InvalidArgument` | 422; 500 when the editor built the argv (a bug) | [cli][lab] |
 | 12 | 3 | `Not in an Atomic repository` | `NotRepository` | startup: exit 78 | [cli] |
 | 13 | 3 | `Repository already exists` | `TargetExists` | startup: exit 78 | [cli] |
-| 14 | 3 | `exists on the remote with a different identity`, or `has diverged` | `Diverged` | push: 502 with guidance | [cli][sem] |
-| 15 | 3 | `does not contain proposed patch`, `remote verification failed`, `remote union is incomplete` | `PushUnverified` | push: 502 | [src: [`rpc.rs` L5307-L5308](https://github.com/atomicdotdev/atomic/blob/bf9893adb57dccbaa8f7e14277e02d060d74bf53/atomic-cli/src/commands/rpc.rs#L5307-L5308), [`services_sync_remote.rs` L896](https://github.com/atomicdotdev/atomic/blob/bf9893adb57dccbaa8f7e14277e02d060d74bf53/libatomic/src/daemon/services_sync_remote.rs#L896)] [sem] |
+| 14 | 3 | `exists on the remote with a different identity`, `has diverged`, `is not a prefix of local log`, `is longer than local log`, `differs: local '` | `Diverged` | push: 502 with guidance | [cli][sem]; 0.22.1 never prints the `has diverged` line [src: [`rpc.rs` L5437-L5439](https://github.com/atomicdotdev/atomic/blob/bf9893adb57dccbaa8f7e14277e02d060d74bf53/atomic-cli/src/commands/rpc.rs#L5437-L5439), [`services_sync_remote.rs` L276-L298](https://github.com/atomicdotdev/atomic/blob/bf9893adb57dccbaa8f7e14277e02d060d74bf53/libatomic/src/daemon/services_sync_remote.rs#L276-L298)] |
+| 15 | 3, 4 | `does not contain proposed patch`, `remote verification failed`, `remote union is incomplete` | `PushUnverified` | push: 502 | [src: [`rpc.rs` L5307-L5308](https://github.com/atomicdotdev/atomic/blob/bf9893adb57dccbaa8f7e14277e02d060d74bf53/atomic-cli/src/commands/rpc.rs#L5307-L5308), [`services_sync_remote.rs` L896](https://github.com/atomicdotdev/atomic/blob/bf9893adb57dccbaa8f7e14277e02d060d74bf53/libatomic/src/daemon/services_sync_remote.rs#L896)]; a failed `verify` stage exits 4 [src: [`services_sync_remote.rs` L871-L874](https://github.com/atomicdotdev/atomic/blob/bf9893adb57dccbaa8f7e14277e02d060d74bf53/libatomic/src/daemon/services_sync_remote.rs#L871-L874)] [sem] |
 | 16 | 3 | anything else | `Conflict` | push: 502 with atomic's text; elsewhere 500 | [cli] (exit 3 = repository or conflict) |
-| 17 | 4 | `Remote '…' not found` | `RemoteNotConfigured` | 500: "no remote named origin" (bootstrap should have prevented it) | [lab] |
+| 17 | 4 | the regexp `Remote '[^']*' not found` | `RemoteNotConfigured` | 500: "no remote named origin" (bootstrap should have prevented it) | [lab] |
 | 18 | 4 | `Authentication failed` | `Auth` | push and clone guidance | [cli][lab] |
-| 19 | 4 | `HTTP error 404`, `Repository not found` | `RemoteNotFound` | "not found, or not visible to your identity" | [cli] |
+| 19 | 4 | `HTTP error 404`, `Repository not found`, `Remote returned 'not found'` | `RemoteNotFound` | "not found, or not visible to your identity" | [cli][lab]; [src: [`services_sync_remote.rs` L117-L123](https://github.com/atomicdotdev/atomic/blob/bf9893adb57dccbaa8f7e14277e02d060d74bf53/libatomic/src/daemon/services_sync_remote.rs#L117-L123)] |
 | 20 | 4 | `Failed to connect` | `Offline` | retry later | [lab] |
 | 21 | 4 | anything else (409, 413, …) | `RemoteRejected` | 502 with atomic's text | [cli][sem] |
 | 22 | 128 | anything else | `Internal` | 500 | [cli] |

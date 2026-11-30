@@ -20,12 +20,14 @@ import (
 var sources embed.FS
 
 // TestPackageBoundary checks design §2.2 for internal/repo: it imports only
-// the standard library, none of os, os/exec, net or net/http, and nothing
-// from this module; and its only package-level vars are the four sentinels
-// and compiled regular expressions.
+// the standard library and, following the dependency direction repo →
+// atomiccli, this module's internal/atomiccli; none of os, os/exec, net or
+// net/http; and its only package-level vars are the four sentinels and
+// compiled regular expressions.
 func TestPackageBoundary(t *testing.T) {
 	t.Parallel()
 	forbidden := map[string]bool{"os": true, "os/exec": true, "net": true, "net/http": true}
+	const atomiccliPath = "github.com/Zaba505/atomic-doc-editor-poc/internal/atomiccli"
 	sentinels := map[string]bool{"ErrNoIdentity": true, "ErrIdentityNotFound": true, "ErrInvalidViewName": true, "ErrSchema": true}
 
 	names, err := fs.Glob(sources, "*.go")
@@ -46,6 +48,9 @@ func TestPackageBoundary(t *testing.T) {
 		for _, imp := range f.Imports {
 			path, err := strconv.Unquote(imp.Path.Value)
 			require.NoError(t, err)
+			if path == atomiccliPath {
+				continue
+			}
 			first, _, _ := strings.Cut(path, "/")
 			require.NotContains(t, first, ".", "%s imports %s, which is not the standard library", name, path)
 			require.False(t, forbidden[path], "%s imports %s", name, path)
