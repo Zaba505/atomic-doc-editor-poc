@@ -1,0 +1,11 @@
+# Synthetic sample: push of dev when the remote's log of dev is longer than the local one, stderr.
+# Not captured: only a real server produces it. Every line below the header is
+# what the atomic 0.22.1 source lines cited here print, with NO_COLOR=1 and the
+# progress UI hidden. Lines starting '# ' are this header and are not output.
+# '✓ Connected': https://github.com/atomicdotdev/atomic/blob/bf9893adb57dccbaa8f7e14277e02d060d74bf53/atomic-cli/src/commands/rpc.rs#L5382, printed by stage_line https://github.com/atomicdotdev/atomic/blob/bf9893adb57dccbaa8f7e14277e02d060d74bf53/atomic-cli/src/commands/rpc.rs#L5342-L5344
+# the Conflict error: https://github.com/atomicdotdev/atomic/blob/bf9893adb57dccbaa8f7e14277e02d060d74bf53/atomic-cli/src/commands/rpc.rs#L5437-L5439, 'Conflict: {description}' https://github.com/atomicdotdev/atomic/blob/bf9893adb57dccbaa8f7e14277e02d060d74bf53/atomic-cli/src/error.rs#L253-L257
+# its description: https://github.com/atomicdotdev/atomic/blob/bf9893adb57dccbaa8f7e14277e02d060d74bf53/libatomic/src/daemon/services_sync_remote.rs#L276-L298
+# rendered by main https://github.com/atomicdotdev/atomic/blob/bf9893adb57dccbaa8f7e14277e02d060d74bf53/atomic-cli/src/main.rs#L1119-L1121 through print_error https://github.com/atomicdotdev/atomic/blob/bf9893adb57dccbaa8f7e14277e02d060d74bf53/atomic-cli/src/output/mod.rs#L131-L137
+# no Hint: Conflict has no suggestion https://github.com/atomicdotdev/atomic/blob/bf9893adb57dccbaa8f7e14277e02d060d74bf53/atomic-cli/src/error.rs#L603-L683; exit 3: https://github.com/atomicdotdev/atomic/blob/bf9893adb57dccbaa8f7e14277e02d060d74bf53/atomic-cli/src/error.rs#L717-L735
+✓ Connected
+✗ Conflict: View 'dev': remote log (4 changes) is longer than local log (3 changes)

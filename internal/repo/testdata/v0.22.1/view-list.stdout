@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "source": "local",
+  "repository_root": "/tmp/golden/work/main",
+  "remote": null,
+  "current_view": "feature",
+  "views": [
+    {
+      "name": "dev",
+      "current": false,
+      "scope": "shared",
+      "parent": null,
+      "change_count": 2,
+      "own_change_count": 2,
+      "inherited_change_count": 0,
+      "state": "7ACEZWSSIE4HYN47KG6PUTYXEUAW6JETQVHTEFFTQSP7JLLPSIKQ",
+      "set_id": null
+    },
+    {
+      "name": "feature",
+      "current": true,
+      "scope": "draft",
+      "parent": "dev",
+      "change_count": 2,
+      "own_change_count": 0,
+      "inherited_change_count": 2,
+      "state": "7ACEZWSSIE4HYN47KG6PUTYXEUAW6JETQVHTEFFTQSP7JLLPSIKQ",
+      "set_id": null
+    }
+  ]
+}

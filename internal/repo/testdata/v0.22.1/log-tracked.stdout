@@ -1,0 +1,16 @@
+[
+  {
+    "sequence": 1,
+    "hash": "5ICDIPFXCYMH7G6COC3C3OBBWPVIH7E5TPGJN5QKLGQUHUEZHQZQ",
+    "state": "7ACEZWSSIE4HYN47KG6PUTYXEUAW6JETQVHTEFFTQSP7JLLPSIKQ",
+    "message": "golden sample\n[dev 1/AAAAAAAAAAAA] not a header",
+    "authors": [
+      {
+        "name": "golden",
+        "email": "golden@example.invalid"
+      }
+    ],
+    "timestamp": "2026-11-30T00:34:28.226222776+00:00",
+    "is_tagged": false
+  }
+]

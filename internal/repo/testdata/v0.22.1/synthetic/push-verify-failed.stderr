@@ -1,0 +1,14 @@
+# Synthetic sample: push of feature that landed, but the verification pull could not connect, stderr.
+# Not captured: only a real server produces it. Every line below the header is
+# what the atomic 0.22.1 source lines cited here print, with NO_COLOR=1 and the
+# progress UI hidden. Lines starting '# ' are this header and are not output.
+# '✓ Connected': https://github.com/atomicdotdev/atomic/blob/bf9893adb57dccbaa8f7e14277e02d060d74bf53/atomic-cli/src/commands/rpc.rs#L5382, printed by stage_line https://github.com/atomicdotdev/atomic/blob/bf9893adb57dccbaa8f7e14277e02d060d74bf53/atomic-cli/src/commands/rpc.rs#L5342-L5344
+# stage 'verify' from the service: https://github.com/atomicdotdev/atomic/blob/bf9893adb57dccbaa8f7e14277e02d060d74bf53/libatomic/src/daemon/services_sync_remote.rs#L868-L874
+# its message: https://github.com/atomicdotdev/atomic/blob/bf9893adb57dccbaa8f7e14277e02d060d74bf53/libatomic/src/daemon/services_sync_remote.rs#L70-L74, the ConnectionFailed display https://github.com/atomicdotdev/atomic/blob/bf9893adb57dccbaa8f7e14277e02d060d74bf53/atomic-remote/src/error.rs#L22-L23
+# stage line from sync_error_map: https://github.com/atomicdotdev/atomic/blob/bf9893adb57dccbaa8f7e14277e02d060d74bf53/atomic-cli/src/commands/rpc.rs#L5303-L5315 (verify at https://github.com/atomicdotdev/atomic/blob/bf9893adb57dccbaa8f7e14277e02d060d74bf53/atomic-cli/src/commands/rpc.rs#L5307)
+# variant 'remote_error' becomes CliError::RemoteError: https://github.com/atomicdotdev/atomic/blob/bf9893adb57dccbaa8f7e14277e02d060d74bf53/atomic-cli/src/commands/rpc.rs#L5317-L5320, 'Remote operation failed: {message}' https://github.com/atomicdotdev/atomic/blob/bf9893adb57dccbaa8f7e14277e02d060d74bf53/atomic-cli/src/error.rs#L327-L329
+# rendered by main https://github.com/atomicdotdev/atomic/blob/bf9893adb57dccbaa8f7e14277e02d060d74bf53/atomic-cli/src/main.rs#L1119-L1121 through print_error https://github.com/atomicdotdev/atomic/blob/bf9893adb57dccbaa8f7e14277e02d060d74bf53/atomic-cli/src/output/mod.rs#L131-L137
+# no Hint: RemoteError has no suggestion https://github.com/atomicdotdev/atomic/blob/bf9893adb57dccbaa8f7e14277e02d060d74bf53/atomic-cli/src/error.rs#L603-L683; exit 4: https://github.com/atomicdotdev/atomic/blob/bf9893adb57dccbaa8f7e14277e02d060d74bf53/atomic-cli/src/error.rs#L738-L742
+✓ Connected
+✗ Push landed, but remote verification failed
+✗ Remote operation failed: Failed to connect: Failed to connect to remote: http://127.0.0.1:41234/workspaces/w/projects/p/code

@@ -1,0 +1,11 @@
+# Synthetic sample: push of feature when the remote already holds every change, stdout.
+# Not captured: only a real server produces it. Every line below the header is
+# what the atomic 0.22.1 source lines cited here print, with NO_COLOR=1 and the
+# progress UI hidden. Lines starting '# ' are this header and are not output.
+# header line: https://github.com/atomicdotdev/atomic/blob/bf9893adb57dccbaa8f7e14277e02d060d74bf53/atomic-cli/src/commands/rpc.rs#L5374-L5379
+# per-view advertisement lines: https://github.com/atomicdotdev/atomic/blob/bf9893adb57dccbaa8f7e14277e02d060d74bf53/atomic-cli/src/commands/rpc.rs#L5449-L5463, format_count https://github.com/atomicdotdev/atomic/blob/bf9893adb57dccbaa8f7e14277e02d060d74bf53/atomic-cli/src/commands/push/helpers.rs#L487-L493
+# '✓ Already up to date': https://github.com/atomicdotdev/atomic/blob/bf9893adb57dccbaa8f7e14277e02d060d74bf53/atomic-cli/src/commands/rpc.rs#L5517-L5519, printed by print_success https://github.com/atomicdotdev/atomic/blob/bf9893adb57dccbaa8f7e14277e02d060d74bf53/atomic-cli/src/output/mod.rs#L109-L115
+Pushing to origin (http://127.0.0.1:41234/workspaces/w/projects/p/code)
+  ✓ Remote dev has 3 changes
+  ✓ Remote feature has 5 changes
+✓ Already up to date

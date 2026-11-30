@@ -1,0 +1,3 @@
+✓ Connected
+✗ Failed to fetch remote metadata
+✗ Remote operation failed: Failed to connect: Failed to connect to remote: http://127.0.0.1:33009/workspaces/w/projects/p/code

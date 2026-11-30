@@ -1,0 +1,14 @@
+# Synthetic sample: clone of view dev, three changes, into /tmp/golden/clones/success, stdout.
+# Not captured: only a real server produces it. Every line below the header is
+# what the atomic 0.22.1 source lines cited here print, with NO_COLOR=1 and the
+# progress UI hidden. Lines starting '# ' are this header and are not output.
+# header line and blank line: https://github.com/atomicdotdev/atomic/blob/bf9893adb57dccbaa8f7e14277e02d060d74bf53/atomic-cli/src/commands/clone/command.rs#L963-L969
+# blank line before applying: https://github.com/atomicdotdev/atomic/blob/bf9893adb57dccbaa8f7e14277e02d060d74bf53/atomic-cli/src/commands/clone/command.rs#L1203-L1204
+# blank line before the summary: https://github.com/atomicdotdev/atomic/blob/bf9893adb57dccbaa8f7e14277e02d060d74bf53/atomic-cli/src/commands/clone/command.rs#L1370-L1371
+# summary: https://github.com/atomicdotdev/atomic/blob/bf9893adb57dccbaa8f7e14277e02d060d74bf53/atomic-cli/src/commands/clone/command.rs#L1397-L1401, printed by print_success https://github.com/atomicdotdev/atomic/blob/bf9893adb57dccbaa8f7e14277e02d060d74bf53/atomic-cli/src/output/mod.rs#L109-L115
+# The path is printed as given; the editor passes an absolute <dir>.
+Cloning from http://127.0.0.1:41234/workspaces/w/projects/p/code into /tmp/golden/clones/success...
+
+
+
+✓ Clone complete: 3 changes downloaded into /tmp/golden/clones/success/

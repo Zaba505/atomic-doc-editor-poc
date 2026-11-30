@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "repository_root": "/tmp/golden/work/conflict",
+  "view": "dev",
+  "state": "AMHDPLSYNP2RUGF2QZZWQW2JE4PEFTG4VWDZKVHQD3LCL4CI4GOA",
+  "clean": false,
+  "needs_reindex": false,
+  "stale_index_count": 0,
+  "entries": [
+    {
+      "path": "a.txt",
+      "status": "conflicted",
+      "code": "C",
+      "details": "order conflict at line 1"
+    }
+  ]
+}
