@@ -1,5 +1,5 @@
 {
-  "hash": "5ICDIPFXCYMH7G6COC3C3OBBWPVIH7E5TPGJN5QKLGQUHUEZHQZQ",
+  "hash": "5CG7BQZXBGXB4ZWWB4F7HCSXMNQP2HYJ7X6VUIJJ3W4SJ2EDNYLA",
   "message": "golden sample\n[dev 1/AAAAAAAAAAAA] not a header",
   "authors": [
     {
@@ -7,7 +7,7 @@
       "email": "golden@example.invalid"
     }
   ],
-  "timestamp": "2026-11-30T00:34:28.226222776+00:00",
+  "timestamp": "2026-11-30T00:42:52.162952315+00:00",
   "dependencies": [],
   "hunks": [
     {

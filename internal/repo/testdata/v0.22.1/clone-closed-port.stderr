@@ -1,4 +1,4 @@
 ✓ Repository initialized
 ✓ Connected
 ✗ Failed to fetch from remote
-✗ Remote operation failed: Failed to connect: Failed to connect to remote: http://127.0.0.1:33009/workspaces/w/projects/p/code
+✗ Remote operation failed: Failed to connect: Failed to connect to remote: http://127.0.0.1:50429/workspaces/w/projects/p/code

@@ -1,8 +1,8 @@
 [
   {
     "sequence": 1,
-    "hash": "5ICDIPFXCYMH7G6COC3C3OBBWPVIH7E5TPGJN5QKLGQUHUEZHQZQ",
-    "state": "7ACEZWSSIE4HYN47KG6PUTYXEUAW6JETQVHTEFFTQSP7JLLPSIKQ",
+    "hash": "5CG7BQZXBGXB4ZWWB4F7HCSXMNQP2HYJ7X6VUIJJ3W4SJ2EDNYLA",
+    "state": "G3IPDFV4YS3KGK23ROF6IDLP5FSMAF7KHURMIHUUVM4FZNJ4BYXQ",
     "message": "golden sample\n[dev 1/AAAAAAAAAAAA] not a header",
     "authors": [
       {
@@ -10,7 +10,7 @@
         "email": "golden@example.invalid"
       }
     ],
-    "timestamp": "2026-11-30T00:34:28.226222776+00:00",
+    "timestamp": "2026-11-30T00:42:52.162952315+00:00",
     "is_tagged": false
   }
 ]

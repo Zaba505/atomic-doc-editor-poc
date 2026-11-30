@@ -17,7 +17,7 @@
         "change",
         "--format=json",
         "--",
-        "5ICDIPFXCYMH"
+        "5CG7BQZXBGXB"
       ],
       "exit": 0,
       "synthetic": false
@@ -29,7 +29,7 @@
         "--view=dev",
         "--timeout=5",
         "--",
-        "http://127.0.0.1:33009/workspaces/w/projects/p/code",
+        "http://127.0.0.1:50429/workspaces/w/projects/p/code",
         "/tmp/golden/clones/closed-port"
       ],
       "exit": 4,
@@ -42,7 +42,7 @@
         "--view=dev",
         "--timeout=5",
         "--",
-        "http://127.0.0.1:35721/workspaces/w/projects/p/code",
+        "http://127.0.0.1:42563/workspaces/w/projects/p/code",
         "/tmp/golden/clones/http-401"
       ],
       "exit": 4,
@@ -55,7 +55,7 @@
         "--view=dev",
         "--timeout=5",
         "--",
-        "http://127.0.0.1:35083/workspaces/w/projects/p/code",
+        "http://127.0.0.1:35193/workspaces/w/projects/p/code",
         "/tmp/golden/clones/http-404"
       ],
       "exit": 4,
@@ -68,7 +68,7 @@
         "--view=dev",
         "--timeout=5",
         "--",
-        "http://127.0.0.1:33009/workspaces/w/projects/p/code",
+        "http://127.0.0.1:50429/workspaces/w/projects/p/code",
         "/tmp/golden/work/main"
       ],
       "exit": 3,

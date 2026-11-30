@@ -273,10 +273,15 @@ func TestGoldenCorpus(t *testing.T) {
 		for name, s := range idx.Samples {
 			require.NotEmpty(t, s.Args, "sample %s", name)
 			require.Equal(t, "--no-color", s.Args[0], "sample %s", name)
+			// D18: subcommand words, then --flags, then "--" before operands.
+			inFlags := false
 			for _, a := range argsBefore(s.Args[1:], "--") {
-				if strings.HasPrefix(a, "-") {
-					require.True(t, strings.HasPrefix(a, "--") && len(a) > 2, "sample %s uses short flag %q", name, a)
+				if !strings.HasPrefix(a, "-") {
+					require.False(t, inFlags, "sample %s has the word %q after a flag; operands go after \"--\"", name, a)
+					continue
 				}
+				inFlags = true
+				require.True(t, strings.HasPrefix(a, "--") && len(a) > 2, "sample %s uses short flag %q", name, a)
 			}
 		}
 		require.Equal(t, []string{"--no-color", "remote", "--verbose"}, idx.Samples["remote-v"].Args)

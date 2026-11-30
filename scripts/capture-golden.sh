@@ -134,6 +134,16 @@ require_clean() {
 		"$run/status.json" || die "working copy in $PWD is not clean: $(cat "$run/status.json")"
 }
 
+# require_sample <name> <python expression> fails unless the expression, with
+# d bound to sample <name>'s stdout decoded as JSON, is true.
+require_sample() {
+	python3 -I -c '
+import json, sys
+d = json.load(open(sys.argv[1]))
+sys.exit(0 if eval(sys.argv[2], {"d": d}) else 1)
+' "$out/$1.stdout" "$2" || die "sample $1 does not hold what it is for: $2"
+}
+
 # require_codes <name> <code…> fails unless sample <name>'s status entries
 # hold every code given.
 require_codes() {
@@ -168,6 +178,7 @@ start_stub() {
 	helper_pids+=("$stub_pid")
 	wait_for "$run/stub.port"
 	stub_port=$(cat "$run/stub.port")
+	[[ $stub_port =~ ^[0-9]+$ ]] || die "stub server wrote '$stub_port', not a port"
 }
 
 # start_lock <file> starts hold_lock.py on <file> and sets lock_pid.
@@ -179,30 +190,49 @@ start_lock() {
 	wait_for "$run/lock.ready"
 }
 
+# stop_helper <pid> stops a helper and drops it from helper_pids, so the exit
+# trap never signals a PID that has since been reused.
 stop_helper() {
+	local pid kept=()
 	kill "$1" 2>/dev/null || true
 	wait "$1" 2>/dev/null || true
+	for pid in ${helper_pids[@]+"${helper_pids[@]}"}; do
+		[ "$pid" = "$1" ] || kept+=("$pid")
+	done
+	helper_pids=(${kept[@]+"${kept[@]}"})
 }
 
-# accepts <port> succeeds when something accepts connections on 127.0.0.1:<port>.
-accepts() {
-	(exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null
-}
-
-# closed_port prints a 127.0.0.1 port that nothing accepts connections on.
-closed_port() {
-	local port
-	port=$(python3 -I -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()')
-	if accepts "$port"; then
-		die "port $port accepts connections; it cannot stand in for a closed port"
-	fi
-	printf '%s\n' "$port"
-}
-
+# require_closed <port> fails unless connecting to 127.0.0.1:<port> is
+# refused. Anything else, a connection or a probe that cannot tell, stops the
+# capture.
 require_closed() {
-	if accepts "$1"; then
-		die "port $1 accepts connections; it cannot stand in for a closed port"
-	fi
+	local status=0
+	[[ $1 =~ ^[0-9]+$ ]] || die "'$1' is not a port"
+	python3 -I -c '
+import socket, sys
+s = socket.socket()
+s.settimeout(2)
+try:
+    s.connect(("127.0.0.1", int(sys.argv[1])))
+except ConnectionRefusedError:
+    sys.exit(1)
+except OSError as e:
+    print("probe of port %s failed: %s" % (sys.argv[1], e), file=sys.stderr)
+    sys.exit(2)
+sys.exit(0)
+' "$1" || status=$?
+	case $status in
+	1) return 0 ;;
+	0) die "port $1 accepts connections; it cannot stand in for a closed port" ;;
+	*) die "could not tell whether port $1 is closed" ;;
+	esac
+}
+
+# closed_port sets port to a 127.0.0.1 port that nothing accepts connections on.
+closed_port() {
+	port=$(python3 -I -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()') ||
+		die "could not pick a port"
+	require_closed "$port"
 }
 
 project_url() {
@@ -265,8 +295,10 @@ sample change change --format=json -- "$prefix"
 sample status-clean status --json
 sample record-nothing record --identity=golden --message=x -- a.txt
 sample log-tracked log --format=json --all --path=a.txt
+require_sample log-tracked 'len(d) > 0'
 printf 'charlie\n' >c.txt
 sample log-untracked log --format=json --all --path=c.txt
+require_sample log-untracked 'd == []'
 rm c.txt
 
 # a.txt is modified, so a missing identity is the only thing record can refuse.
@@ -281,6 +313,10 @@ sample view-switch-not-found view switch -- nosuch
 setup view create --from=dev -- feature
 setup view switch -- feature
 sample view-list view list --json
+require_sample view-list '(
+	d["current_view"] == "feature"
+	and {(v["name"], v["scope"], v["current"]) for v in d["views"]} == {("dev", "shared", False), ("feature", "draft", True)}
+)'
 sample view-create-exists view create --from=dev -- feature
 sample view-create-too-long view create --from=dev -- "$(printf 'a%.0s' $(seq 101))"
 sample view-create-invalid view create --from=dev -- a/b
@@ -346,7 +382,7 @@ printf 'one, from dev\ntwo\n' >a.txt
 setup record --identity=golden --message=dev -- a.txt
 setup insert change -- "$other_hash"
 sample status-conflicted status --json
-require_codes status-conflicted C
+require_sample status-conflicted 'any(e["code"] == "C" and e["details"] for e in d["entries"])'
 sample record-conflict-markers record --identity=golden --message=x -- a.txt
 
 # --- remotes ----------------------------------------------------------------
@@ -360,10 +396,13 @@ sample push-no-origin $(push_args golden) -- origin
 setup remote add --default -- origin https://tenant.atomic.storage/workspaces/w/projects/p/code
 setup remote add -- mirror https://bob:secret@Tenant.Atomic.Storage/workspaces/w/projects/p
 sample remote-v remote --verbose
+grep -q $'^origin\thttps://tenant.atomic.storage/workspaces/w/projects/p/code (default)$' "$out/remote-v.stdout" ||
+	die "remote-v does not mark origin as the default"
+grep -q $'^mirror\t' "$out/remote-v.stdout" || die "remote-v does not list mirror"
 
 # --- a closed port ----------------------------------------------------------
 
-port=$(closed_port)
+closed_port
 closed_url=$(project_url "$port")
 cd "$work/main"
 setup remote add --default -- origin "$closed_url"
