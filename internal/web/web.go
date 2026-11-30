@@ -76,6 +76,8 @@ type Editor interface {
 	Overview(ctx context.Context, allViews bool) (editor.Overview, error)
 	SwitchView(ctx context.Context, req editor.SwitchRequest) (editor.Switched, error)
 	CreateView(ctx context.Context, req editor.CreateViewRequest) (editor.CreatedView, error)
+	PushPlan(ctx context.Context) (editor.PushPlan, error)
+	Push(ctx context.Context, req editor.PushRequest) (editor.Pushed, error)
 }
 
 // Options are New's dependencies and the run's display labels. Every field is
@@ -144,6 +146,8 @@ func New(s *humus.Setup, o Options) (http.Handler, error) {
 		hypermedia.NewRoute(http.MethodPost, Views, ui.createView),
 		hypermedia.NewRoute(http.MethodPut, CurrentView, ui.switchView),
 		hypermedia.NewRoute(http.MethodGet, NewView, ui.newView),
+		hypermedia.NewRoute(http.MethodGet, Push, ui.pushConfirmView),
+		hypermedia.NewRoute(http.MethodPost, Push, ui.push),
 		hypermedia.NewRoute(http.MethodGet, Static, serveStatic(StaticFiles())),
 	})
 	if err != nil {
@@ -191,6 +195,7 @@ type pageView struct {
 	Editor     *editorView // the open file, or nil
 	Changes    changesView
 	Dialog     *newViewForm // the new-view form in #dialog, or nil
+	PushDialog *pushConfirm // the push confirmation in #dialog, or nil
 }
 
 // home serves GET /: always the full page, with no file open, and the

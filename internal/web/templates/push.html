@@ -1,0 +1,61 @@
+{{define "push-confirm" -}}
+<form class="push-confirm" hx-post="{{.URL}}" hx-target="#dialog" hx-swap="innerHTML" hx-disabled-elt="find button" hx-indicator="#push-indicator">
+<h2>Push</h2>
+<p class="lead">{{.Lead}}</p>
+<p class="chain">Atomic pushes the whole chain, root first: {{range $i, $v := .Chain}}{{if $i}} → {{end}}<span class="link">{{$v.Name}} ({{$v.Scope}}, {{template "push-state" $v.Push}})</span>{{end}}</p>
+{{- if .Draft}}
+<p class="draft">{{.View}} arrives as a draft view.</p>
+{{- end}}
+<p class="not-included">Not included: unsaved edits in the editor.</p>
+{{- with .Unrecorded}}
+<p class="warning">{{.}}</p>
+{{- end}}
+{{- if .NoIdentity}}
+{{template "no-identity"}}
+{{- end}}
+{{- if .NoOrigin}}
+<p class="no-origin" role="note">This working copy has no remote named origin; the editor pushes only to origin.</p>
+{{- end}}
+<input type="hidden" name="view" value="{{.View}}">
+<p id="push-indicator" class="htmx-indicator" role="status">Pushing…</p>
+<div class="dialog-actions">
+<button type="submit" class="confirm"{{if not .CanPush}} disabled{{end}}>Confirm</button>
+<button type="button" class="close" data-dialog-close>Close</button>
+</div>
+</form>
+{{- end}}
+
+{{define "push-result" -}}
+<div class="push-result">
+<h2>Push</h2>
+{{- if .OK}}
+<div class="pushed" role="status">
+{{- range .Lines}}
+<p>{{.}}</p>
+{{- end}}
+</div>
+{{- else}}
+<div class="problem" role="alert">
+{{- range .Lines}}
+<p class="message">{{.}}</p>
+{{- end}}
+{{- with .Blockers}}
+<ul class="blockers">
+{{- range .}}
+<li><span class="path">{{.Path}}</span>{{with .Code}} <span class="code">{{.}}</span>{{end}}</li>
+{{- end}}
+</ul>
+{{- end}}
+{{- if .NoIdentity}}
+{{template "no-identity"}}
+{{- end}}
+{{- with .Atomic}}
+{{template "atomic-error" .}}
+{{- end}}
+</div>
+{{- end}}
+<div class="dialog-actions">
+<button type="button" class="close" data-dialog-close>Close</button>
+</div>
+</div>
+{{- end}}

@@ -438,3 +438,72 @@ body {
   display: flex;
   gap: 0.5rem;
 }
+
+/* The push confirmation and its result in #dialog (design §5.4, Push). */
+#dialog .push-confirm,
+#dialog .push-result {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  max-width: 40rem;
+}
+
+#dialog .push-confirm h2,
+#dialog .push-result h2 {
+  margin: 0;
+  font-size: 1rem;
+}
+
+#dialog .push-confirm p,
+#dialog .push-result p {
+  margin: 0;
+}
+
+#dialog .push-confirm .warning,
+#dialog .push-confirm .no-identity,
+#dialog .push-confirm .no-origin {
+  padding: 0.4rem 0.6rem;
+  border: 1px solid #e8d48a;
+  border-radius: 4px;
+  background: #fff4ce;
+}
+
+#dialog .push-result .pushed {
+  padding: 0.4rem 0.6rem;
+  border: 1px solid #9fd3a8;
+  border-radius: 4px;
+  background: #e9f7ec;
+}
+
+#dialog .push-result .problem {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  padding: 0.4rem 0.6rem;
+  border: 1px solid #e0a3a3;
+  border-radius: 4px;
+  background: #fdecec;
+}
+
+#dialog .push-result .blockers {
+  margin: 0;
+  padding-left: 1.25rem;
+}
+
+#dialog .push-result .path,
+#dialog .push-result .code {
+  font-family: ui-monospace, monospace;
+}
+
+/* The request indicator, such as the push dialog's "Pushing…". htmx's own
+   indicator styles are off (includeIndicatorStyles: false), so it is hidden
+   here and shown only while its request runs: htmx puts htmx-request on the
+   indicator itself, or on an element around it. */
+.htmx-indicator {
+  display: none;
+}
+
+.htmx-request .htmx-indicator,
+.htmx-request.htmx-indicator {
+  display: block;
+}

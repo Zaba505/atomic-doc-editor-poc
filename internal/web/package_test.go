@@ -116,7 +116,7 @@ func TestEditorInterface(t *testing.T) {
 	for i := range typ.NumMethod() {
 		methods = append(methods, typ.Method(i).Name)
 	}
-	require.Equal(t, []string{"Changes", "CreateView", "Open", "Overview", "Record", "Save", "SwitchView", "Tree"}, methods)
+	require.Equal(t, []string{"Changes", "CreateView", "Open", "Overview", "Push", "PushPlan", "Record", "Save", "SwitchView", "Tree"}, methods)
 
 	open, ok := typ.MethodByName("Open")
 	require.True(t, ok)
@@ -139,6 +139,12 @@ func TestEditorInterface(t *testing.T) {
 	createView, ok := typ.MethodByName("CreateView")
 	require.True(t, ok)
 	require.Equal(t, reflect.TypeFor[func(context.Context, editor.CreateViewRequest) (editor.CreatedView, error)](), createView.Type)
+	pushPlan, ok := typ.MethodByName("PushPlan")
+	require.True(t, ok)
+	require.Equal(t, reflect.TypeFor[func(context.Context) (editor.PushPlan, error)](), pushPlan.Type)
+	push, ok := typ.MethodByName("Push")
+	require.True(t, ok)
+	require.Equal(t, reflect.TypeFor[func(context.Context, editor.PushRequest) (editor.Pushed, error)](), push.Type)
 }
 
 func TestOptionsFields(t *testing.T) {
