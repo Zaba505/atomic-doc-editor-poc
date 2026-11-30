@@ -41,7 +41,9 @@ const (
 // It refuses, running nothing, a zero Project, an empty View, a Parent or Dir
 // that is not absolute and clean, a Dir that is not directly inside Parent,
 // and a RequestTimeout under one second or not a whole number of seconds. No
-// error repeats the URL, the view or either path.
+// refusal repeats the URL, the view or either path. A classified failure's
+// Error text does not either, but its [Error.Message] is atomic's own last ✗
+// line, which can hold the URL and the directory.
 //
 // Success is exit 0 alone; stdout is never read, so a clone that prints
 // `View '<v>' not found on remote — starting empty` succeeds, and the caller
@@ -96,7 +98,9 @@ func Clone(ctx context.Context, r Runner, req CloneRequest) error {
 //
 // It refuses, running nothing, a Remote other than "origin" (design §8.2), an
 // empty View or Identity (D7), and a RequestTimeout under one second or not a
-// whole number of seconds. No error repeats the view or the identity.
+// whole number of seconds. No refusal repeats the view or the identity. A
+// classified failure's Error text does not either, but its [Error.Message] is
+// atomic's own last ✗ line, which can hold the remote's URL.
 //
 // Success is exit 0 alone, and the [PushResult] is read from stdout only:
 // atomic prints its stage lines, `✓ Connected` among them, to stderr, and
