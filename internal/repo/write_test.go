@@ -224,6 +224,8 @@ func TestRepo_Record(t *testing.T) {
 		}{
 			{"nil paths", repo.RecordRequest{Identity: "golden", Message: "m"}},
 			{"empty paths", repo.RecordRequest{Identity: "golden", Message: "m", Paths: []string{}}},
+			{"an empty path", repo.RecordRequest{Identity: "golden", Message: "m", Paths: []string{""}}},
+			{"an empty path among others", repo.RecordRequest{Identity: "golden", Message: "m", Paths: []string{"a.txt", "", "b.txt"}}},
 			{"empty identity", repo.RecordRequest{Message: "m", Paths: []string{"a.txt"}}},
 			{"empty message", repo.RecordRequest{Identity: "golden", Paths: []string{"a.txt"}}},
 			{"blank message", repo.RecordRequest{Identity: "golden", Message: " \t\n\r\n ", Paths: []string{"a.txt"}}},
@@ -237,7 +239,9 @@ func TestRepo_Record(t *testing.T) {
 				require.NoError(t, script.Done())
 				require.Empty(t, script.Calls())
 				for _, p := range tc.req.Paths {
-					require.NotContains(t, err.Error(), p)
+					if p != "" {
+						require.NotContains(t, err.Error(), p)
+					}
 				}
 				if tc.req.Identity != "" {
 					require.NotContains(t, err.Error(), tc.req.Identity)

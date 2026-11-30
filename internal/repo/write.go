@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/Zaba505/atomic-doc-editor-poc/internal/atomiccli"
@@ -41,18 +42,26 @@ var changeHash = regexp.MustCompile(`^[A-Z2-7]{52}$`)
 //
 // req.Identity is an identity name (D6) and is passed unchanged, as is
 // req.Message, newlines included. The paths keep their order. Record refuses,
-// running nothing, a request with no paths, with no identity, or whose message
-// has no non-space character: without paths atomic would record every tracked
-// change (D3), and without an identity it would sign as whoever it chose (D6,
-// D7).
+// running nothing, a request with no paths or with an empty path, with no
+// identity, or whose message has no non-space character: without paths atomic
+// would record every tracked change (D3), and without an identity it would
+// sign as whoever it chose (D6, D7).
 //
-// Each command holds the Repo's mutex for that command only. Output that is
-// not a record header followed by a matching change document is ErrSchema. No
-// error repeats the message, a path, the identity or atomic's output.
+// Each command holds the Repo's mutex for that command only, so another call
+// can run between the record and the lookup. Output that is not a record
+// header followed by a matching change document is ErrSchema. No error repeats
+// the message, a path, the identity or atomic's output.
+//
+// Only a refusal, or an [*Error] whose Op is "record", means nothing was
+// recorded. Any other error, an ErrSchema or an [*Error] whose Op is "change",
+// comes after atomic reported a successful record: the change exists, and the
+// caller re-reads the working copy rather than recording again.
 func (r *Repo) Record(ctx context.Context, req RecordRequest) (Change, error) {
 	switch {
 	case len(req.Paths) == 0:
 		return Change{}, errors.New("repo: record: no paths to record")
+	case slices.Contains(req.Paths, ""):
+		return Change{}, errors.New("repo: record: a path is empty")
 	case req.Identity == "":
 		return Change{}, errors.New("repo: record: identity is empty")
 	case strings.TrimSpace(req.Message) == "":
