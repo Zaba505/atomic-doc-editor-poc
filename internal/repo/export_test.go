@@ -11,3 +11,6 @@ func ParseStderr(stderr []byte, exit int) (message string, stages []string, hint
 func Classify(op string, res atomiccli.Result, runErr error) *Error {
 	return classify(op, res, runErr)
 }
+
+// *atomiccli.Client is the Runner the program wires in.
+var _ Runner = (*atomiccli.Client)(nil)

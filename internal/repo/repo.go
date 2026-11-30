@@ -1,10 +1,11 @@
 // Package repo is the editor's vocabulary for what atomic tells it: project
-// URLs, view names, the JSON documents atomic prints, and the typed errors an
-// atomic run can end in.
+// URLs, view names, the JSON documents atomic prints, the typed errors an
+// atomic run can end in, and the typed calls that run atomic on a working
+// copy.
 //
-// This file and its siblings do no I/O. Nothing here starts atomic, reads the
-// disk or touches the network, so every package that consumes these types can
-// be tested against fakes.
+// Nothing here starts a process, reads the disk or touches the network
+// itself. Atomic is run only through the [Runner] a caller passes in, so every
+// package that consumes this one can be tested against fakes.
 package repo
 
 import (

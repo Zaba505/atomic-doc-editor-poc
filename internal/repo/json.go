@@ -53,3 +53,28 @@ type Author struct {
 	Name  string `json:"name"`
 	Email string `json:"email"`
 }
+
+// LogEntry is one element of the bare array printed by `log --format=json`,
+// newest first, which is [] when the log is empty. The array has no
+// schema_version.
+type LogEntry struct {
+	Sequence  int      `json:"sequence"`
+	Hash      string   `json:"hash"`
+	State     string   `json:"state"`
+	Message   *string  `json:"message"`
+	Authors   []Author `json:"authors"`
+	Timestamp *string  `json:"timestamp"`
+	IsTagged  bool     `json:"is_tagged"`
+}
+
+// IdentityDoc is the object printed by `identity whoami --format=json` and
+// `identity show --format=json -- <name>`. It has no schema_version; show
+// also prints created_at, is_default and is_expired, which are ignored.
+type IdentityDoc struct {
+	Name      string `json:"name"`
+	Email     string `json:"email"`
+	ID        string `json:"id"`
+	PublicKey string `json:"public_key"`
+	Type      string `json:"type"`
+	Usage     string `json:"usage"`
+}
