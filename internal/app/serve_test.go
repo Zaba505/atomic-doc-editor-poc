@@ -7,6 +7,7 @@ import (
 	"crypto/x509"
 	"encoding/hex"
 	"errors"
+	"html"
 	"io"
 	"math/big"
 	"math/rand/v2"
@@ -49,7 +50,9 @@ type session struct {
 	run    *serviceRun
 	leaf   *x509.Certificate
 	client *http.Client
-	cookie *http.Cookie
+	// granted is the cookie the token exchange set, and cookie the one
+	// requests carry: nil until login.
+	granted, cookie *http.Cookie
 }
 
 // printed is the link and the fingerprint the run wrote to stderr.
@@ -84,10 +87,15 @@ func colonHex(b []byte) string {
 }
 
 // pinnedClient is th.HTTPClient() accepting exactly the certificate whose
-// SHA-256 is fingerprint, and following no redirect.
-func pinnedClient(th *humustest.Host, fingerprint string) *http.Client {
+// SHA-256 is fingerprint, and following no redirect. It sets the TLS config
+// on a clone of the client's transport, so nothing else sees the pin.
+func pinnedClient(t *testing.T, th *humustest.Host, fingerprint string) *http.Client {
+	t.Helper()
 	c := th.HTTPClient()
-	c.Transport.(*http.Transport).TLSClientConfig = &tls.Config{
+	tr, ok := c.Transport.(*http.Transport)
+	require.True(t, ok, "th.HTTPClient()'s transport is a %T", c.Transport)
+	tr = tr.Clone()
+	tr.TLSClientConfig = &tls.Config{
 		InsecureSkipVerify: true,
 		VerifyConnection: func(cs tls.ConnectionState) error {
 			if len(cs.PeerCertificates) == 0 {
@@ -100,37 +108,62 @@ func pinnedClient(th *humustest.Host, fingerprint string) *http.Client {
 			return nil
 		},
 	}
+	c.Transport = tr
 	c.CheckRedirect = noRedirect
 	return c
 }
 
 func noRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 
-// connect makes the first request, to the printed link, through
-// th.HTTPClient() pinned to the printed fingerprint, and requires that it
-// succeeds. Every later request goes through httpservertest.NewClient with a
-// pool holding only the leaf that request was served.
+// connect makes the first request through th.HTTPClient() pinned to the
+// printed fingerprint: the printed link, the run's one token exchange. It
+// requires that the exchange succeeds with §8.1's 303 and cookie
+// attributes, and keeps the cookie for login. Every later request goes
+// through httpservertest.NewClient with a pool holding only the leaf that
+// request was served.
 func connect(t *testing.T, r *serviceRun) *session {
 	t.Helper()
 	link, fingerprint := printed(t, r)
+	require.Equal(t, r.addr, link.Host)
+	require.Equal(t, "/", link.Path)
 
 	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, link.String(), nil)
 	require.NoError(t, err)
-	resp, err := pinnedClient(r.th, fingerprint).Do(req)
+	resp, err := pinnedClient(t, r.th, fingerprint).Do(req)
 	require.NoError(t, err)
 	_, err = io.Copy(io.Discard, resp.Body)
 	require.NoError(t, err)
 	require.NoError(t, resp.Body.Close())
 	require.Equal(t, http.StatusSeeOther, resp.StatusCode)
+	require.Equal(t, "/", resp.Header.Get("Location"))
 	require.NotNil(t, resp.TLS)
 	require.NotEmpty(t, resp.TLS.PeerCertificates)
 	leaf := resp.TLS.PeerCertificates[0]
+
+	var cookie *http.Cookie
+	for _, c := range resp.Cookies() {
+		if c.Name == serviceCookie {
+			require.Nil(t, cookie, "two session cookies")
+			cookie = c
+		}
+	}
+	require.NotNil(t, cookie, "no %s cookie: %v", serviceCookie, resp.Header.Values("Set-Cookie"))
+	require.Equal(t, "/", cookie.Path)
+	require.True(t, cookie.Secure)
+	require.True(t, cookie.HttpOnly)
+	require.Equal(t, http.SameSiteStrictMode, cookie.SameSite)
+	require.Equal(t, link.Query().Get("token"), cookie.Value)
 
 	pool := x509.NewCertPool()
 	pool.AddCert(leaf)
 	client := httpservertest.NewClient(r.th, pool)
 	client.CheckRedirect = noRedirect
-	return &session{run: r, leaf: leaf, client: client}
+	return &session{
+		run:     r,
+		leaf:    leaf,
+		client:  client,
+		granted: &http.Cookie{Name: cookie.Name, Value: cookie.Value},
+	}
 }
 
 // url is the absolute URL of target on the app.
@@ -138,8 +171,8 @@ func (s *session) url(target string) string {
 	return "https://" + s.run.addr + target
 }
 
-// do sends req, with the session cookie when there is one, and returns the
-// response and its whole body.
+// do sends req, with the session cookie once login has been called, and
+// returns the response and its whole body.
 func (s *session) do(t *testing.T, req *http.Request) (*http.Response, string) {
 	t.Helper()
 	if s.cookie != nil {
@@ -164,32 +197,10 @@ func (s *session) get(t *testing.T, target string, htmx bool) (*http.Response, s
 	return s.do(t, req)
 }
 
-// login trades the printed token for the session cookie, requiring §8.1's
-// 303 and cookie attributes, and keeps the cookie for later requests.
-func (s *session) login(t *testing.T) {
-	t.Helper()
-	link, _ := printed(t, s.run)
-	require.Equal(t, s.run.addr, link.Host)
-	require.Equal(t, "/", link.Path)
-
-	resp, _ := s.get(t, "/?"+link.RawQuery, false)
-	require.Equal(t, http.StatusSeeOther, resp.StatusCode)
-	require.Equal(t, "/", resp.Header.Get("Location"))
-
-	var cookie *http.Cookie
-	for _, c := range resp.Cookies() {
-		if c.Name == serviceCookie {
-			require.Nil(t, cookie, "two session cookies")
-			cookie = c
-		}
-	}
-	require.NotNil(t, cookie, "no %s cookie: %v", serviceCookie, resp.Header.Values("Set-Cookie"))
-	require.Equal(t, "/", cookie.Path)
-	require.True(t, cookie.Secure)
-	require.True(t, cookie.HttpOnly)
-	require.Equal(t, http.SameSiteStrictMode, cookie.SameSite)
-	require.Equal(t, link.Query().Get("token"), cookie.Value)
-	s.cookie = &http.Cookie{Name: cookie.Name, Value: cookie.Value}
+// login sends the cookie connect's token exchange granted with every later
+// request. The token itself is never sent again.
+func (s *session) login() {
+	s.cookie = s.granted
 }
 
 // The atomic calls the serving tests add to the startup's, with the output
@@ -361,9 +372,9 @@ func TestServeSession(t *testing.T) {
 
 		resp, body := s.get(t, "/", false)
 		require.Equal(t, http.StatusForbidden, resp.StatusCode, "body: %s", body)
-		require.Len(t, r.script.Calls(), 5, "a request without the session reached atomic")
+		require.Len(t, r.script.Calls(), 1+len(verifySteps(r.th)), "a request without the session reached atomic")
 
-		s.login(t)
+		s.login()
 		resp, body = s.get(t, "/", false)
 		require.Equal(t, http.StatusOK, resp.StatusCode, "body: %s", body)
 		require.Equal(t, "HTTP/2.0", resp.Proto)
@@ -399,17 +410,18 @@ func TestServeOpenSaveRecord(t *testing.T) {
 		})
 		r.listening(t)
 		s := connect(t, r)
-		s.login(t)
+		s.login()
 
 		// Open.
-		resp, body := s.get(t, "/files/README.md", true)
-		require.Equal(t, http.StatusOK, resp.StatusCode, "body: %s", body)
-		require.Contains(t, body, "# p\n")
-
-		// Save, on the base of the bytes on disk.
 		files := r.th.Filesystem()
 		disk, err := files.ReadFile(r.th.Path("work/README.md"))
 		require.NoError(t, err)
+		require.NotEmpty(t, disk)
+		resp, body := s.get(t, "/files/README.md", true)
+		require.Equal(t, http.StatusOK, resp.StatusCode, "body: %s", body)
+		require.Contains(t, body, ">\n"+html.EscapeString(string(disk))+"</textarea>")
+
+		// Save, on the base of the bytes on disk.
 		sum := sha256.Sum256(disk)
 
 		var form bytes.Buffer
@@ -463,16 +475,20 @@ func TestServeBanners(t *testing.T) {
 		})
 		r.listening(t)
 		s := connect(t, r)
-		s.login(t)
+		s.login()
 
 		resp, body := s.get(t, "/", false)
 		require.Equal(t, http.StatusOK, resp.StatusCode, "body: %s", body)
+		require.Equal(t, 1, strings.Count(body, `id="banner"`), "body: %s", body)
 		m := bannerDiv.FindStringSubmatch(body)
 		require.NotNil(t, m, "no #banner in %s", body)
 		banner := m[1]
 		require.Equal(t, 1, strings.Count(banner, `<p class="warning">atomic 0.23.0 is untested; this editor is tested with atomic 0.22.x</p>`), "banner: %s", banner)
 		require.Equal(t, 1, strings.Count(banner, noIdentityBanner), "banner: %s", banner)
 		require.Equal(t, 1, strings.Count(banner, "No Atomic identity"), "banner: %s", banner)
+		require.Equal(t, 1, strings.Count(banner, "is untested"), "banner: %s", banner)
+		require.Equal(t, 1, strings.Count(body, "is untested"), "body: %s", body)
+		require.Equal(t, 1, strings.Count(body, "No Atomic identity"), "body: %s", body)
 
 		r.stop(t)
 		r.done(t)
