@@ -51,6 +51,24 @@ func isNull(v json.RawMessage) bool {
 	return bytes.Equal(bytes.TrimSpace(v), []byte("null"))
 }
 
+// version checks the document's schema_version before anything else, so a
+// document of another version reports that rather than whichever field it
+// changed: it must be present, an integer, and 1.
+func (o object) version() string {
+	v, ok := o["schema_version"]
+	if !ok || isNull(v) {
+		return reasonMissing
+	}
+	var n int
+	if err := json.Unmarshal(v, &n); err != nil {
+		return reasonTypes
+	}
+	if n != 1 {
+		return reasonVersion
+	}
+	return ""
+}
+
 // decodeObject decodes b as a JSON object. A JSON value that is not an object
 // is reasonNotObject.
 func decodeObject(b []byte) (object, string) {
@@ -86,10 +104,13 @@ func decodeObjects(v json.RawMessage, nonNull, nullable []string) string {
 	return ""
 }
 
-// decodeStatus decodes `status --json` (design §3.6), checking that
-// schema_version is 1 and that every field the editor uses is present.
+// decodeStatus decodes `status --json` (design §3.6), checking first that
+// schema_version is 1 and then that every field the editor uses is present.
 func decodeStatus(op string, b []byte) (Status, error) {
 	o, reason := decodeObject(b)
+	if reason == "" {
+		reason = o.version()
+	}
 	if reason != "" {
 		return Status{}, schemaError(op, reason)
 	}
@@ -103,17 +124,17 @@ func decodeStatus(op string, b []byte) (Status, error) {
 	if err := json.Unmarshal(b, &s); err != nil {
 		return Status{}, schemaError(op, reasonTypes)
 	}
-	if s.SchemaVersion != 1 {
-		return Status{}, schemaError(op, reasonVersion)
-	}
 	return s, nil
 }
 
 // decodeViewList decodes `view list [--remote=<name>] --json` (design §3.6),
-// checking that schema_version is 1 and that every field the editor uses is
-// present. It does not check source.
+// checking first that schema_version is 1 and then that every field the
+// editor uses is present. It does not check source.
 func decodeViewList(op string, b []byte) (ViewList, error) {
 	o, reason := decodeObject(b)
+	if reason == "" {
+		reason = o.version()
+	}
 	if reason != "" {
 		return ViewList{}, schemaError(op, reason)
 	}
@@ -126,9 +147,6 @@ func decodeViewList(op string, b []byte) (ViewList, error) {
 	var l ViewList
 	if err := json.Unmarshal(b, &l); err != nil {
 		return ViewList{}, schemaError(op, reasonTypes)
-	}
-	if l.SchemaVersion != 1 {
-		return ViewList{}, schemaError(op, reasonVersion)
 	}
 	return l, nil
 }

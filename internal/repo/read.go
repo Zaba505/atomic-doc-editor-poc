@@ -99,9 +99,12 @@ func (r *Repo) Whoami(ctx context.Context) (Identity, error) {
 	if err != nil {
 		return Identity{}, err
 	}
-	// Design §3.5 places the warning on stdout; atomic 0.22.1 prints it on
-	// stderr, as the identity-whoami-none sample shows. Either one counts.
-	if bytes.Contains(res.Stdout, []byte(noDefaultIdentity)) || bytes.Contains(res.Stderr, []byte(noDefaultIdentity)) {
+	// An identity document on stdout wins, whatever else was printed. Only
+	// stdout that is no JSON object is read for the warning, which design
+	// §3.5 places on stdout and atomic 0.22.1 prints on stderr, as the
+	// identity-whoami-none sample shows; either stream counts.
+	if _, reason := decodeObject(res.Stdout); reason != "" &&
+		(bytes.Contains(res.Stdout, []byte(noDefaultIdentity)) || bytes.Contains(res.Stderr, []byte(noDefaultIdentity))) {
 		return Identity{}, ErrNoIdentity
 	}
 	d, err := decodeIdentity(opIdentityWhoami, res.Stdout)

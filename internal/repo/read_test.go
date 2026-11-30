@@ -864,3 +864,69 @@ func TestRepo_serialised(t *testing.T) {
 	require.Equal(t, int32(goroutines*rounds*2), calls.Load())
 	require.Equal(t, int32(1), peak.Load())
 }
+
+// TestRepo_schemaVersionFirst checks that a document of another version says
+// so, even when the fields it changed would fail first.
+func TestRepo_schemaVersionFirst(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		op     string
+		argv   []string
+		stdout []byte
+		call   func(*repo.Repo) error
+	}{
+		{"status", statusArgv, edit(t, golden(t, "status-dirty").Stdout, func(v map[string]any) {
+			v["schema_version"] = 2
+			delete(v, "entries")
+			v["clean"] = "no"
+		}), func(r *repo.Repo) error { _, err := r.Status(context.Background()); return err }},
+		{"view list", viewListArgv, edit(t, golden(t, "view-list").Stdout, func(v map[string]any) {
+			v["schema_version"] = 2
+			delete(v, "views")
+		}), func(r *repo.Repo) error { _, err := r.Views(context.Background()); return err }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.op, func(t *testing.T) {
+			t.Parallel()
+			r, script := newRepo(t, stdoutStep(tc.argv, string(tc.stdout)))
+			err := tc.call(r)
+			require.NoError(t, script.Done())
+			require.ErrorIs(t, err, repo.ErrSchema)
+			require.Contains(t, err.Error(), "unsupported document version")
+		})
+	}
+
+	t.Run("a schema_version that is not an integer", func(t *testing.T) {
+		t.Parallel()
+		stdout := edit(t, golden(t, "status-clean").Stdout, func(v map[string]any) { v["schema_version"] = "1" })
+		r, script := newRepo(t, stdoutStep(statusArgv, string(stdout)))
+		_, err := r.Status(context.Background())
+		require.NoError(t, script.Done())
+		require.ErrorIs(t, err, repo.ErrSchema)
+	})
+}
+
+// TestRepo_Whoami_documentWins checks that an identity document on stdout is
+// returned even when the no-default warning appears somewhere.
+func TestRepo_Whoami_documentWins(t *testing.T) {
+	t.Parallel()
+	doc := golden(t, "identity-whoami").Stdout
+	cases := []struct {
+		name string
+		res  atomiccli.Result
+		want string
+	}{
+		{"the warning on stderr", atomiccli.Result{Stdout: doc, Stderr: []byte("⚠ No default identity set\n")}, "golden"},
+		{"the phrase in the name", atomiccli.Result{Stdout: edit(t, doc, func(v map[string]any) { v["name"] = "No default identity set" })}, "No default identity set"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r, script := newRepo(t, atomicclitest.Step{Args: whoamiArgv, Result: tc.res})
+			got, err := r.Whoami(context.Background())
+			require.NoError(t, err)
+			require.NoError(t, script.Done())
+			require.Equal(t, tc.want, got.Name)
+		})
+	}
+}
