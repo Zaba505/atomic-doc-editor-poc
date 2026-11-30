@@ -341,7 +341,7 @@ func TestInterop_Remotes(t *testing.T) {
 
 	remotes, err := wc.repo.Remotes(interopCtx(t))
 	require.NoError(t, err)
-	require.Equal(t, []repo.Remote{}, remotes)
+	require.Empty(t, remotes)
 
 	const originURL = "https://tenant.atomic.storage/workspaces/w/projects/p/code"
 	s.remoteAdd(wc, false, "origin", originURL)
@@ -403,10 +403,11 @@ func TestInterop_ClosedPort(t *testing.T) {
 // goldenRun reproduces golden samples in one sandbox, whose directory stands
 // in for the samples' /tmp/golden.
 type goldenRun struct {
-	t    *testing.T
-	s    *sandbox
-	idx  goldenIndexDoc
-	done map[string]bool
+	t     *testing.T
+	s     *sandbox
+	idx   goldenIndexDoc
+	kinds map[string]repo.Kind // the Kind each refusal sample is known to be
+	done  map[string]bool
 }
 
 // command turns a sample's args into the Command that Client turns back into
@@ -435,9 +436,13 @@ func command(t *testing.T, args []string) atomiccli.Command {
 // that it exits as the sample did. In its args, /tmp/golden becomes the
 // sandbox's directory, and each old, new pair in subst is replaced too.
 //
-// A refusal must classify to the sample's Kind. A JSON document must have
-// exactly the sample's set of object keys at every depth; its values are not
-// compared. The caller checks that a document decodes, with [replay], using
+// Each old in subst must occur in the sample's args, so that a re-captured
+// sample can never run with a value, such as a port, that the suite did not
+// mean to send. reproduce also returns the args after substitution.
+//
+// A refusal must classify, live and in the sample, to the Kind listed for it
+// in g.kinds. A JSON document must have exactly the sample's set of object
+// keys at every depth; its values are not compared. The caller checks that a document decodes, with [replay], using
 // the argv reproduce returns.
 func (g *goldenRun) reproduce(c *atomiccli.Client, name, dir string, subst ...string) (atomiccli.Result, []string) {
 	t := g.t
@@ -447,6 +452,12 @@ func (g *goldenRun) reproduce(c *atomiccli.Client, name, dir string, subst ...st
 	require.False(t, g.done[name], "sample %s reproduced twice", name)
 	g.done[name] = true
 
+	require.Zero(t, len(subst)%2, "subst holds an old without a new")
+	for i := 0; i < len(subst); i += 2 {
+		old := subst[i]
+		require.True(t, slices.ContainsFunc(sample.Args, func(a string) bool { return strings.Contains(a, old) }),
+			"sample %s: no arg holds %q", name, old)
+	}
 	r := strings.NewReplacer(append([]string{"/tmp/golden", g.s.dir}, subst...)...)
 	args := make([]string, len(sample.Args))
 	for i, a := range sample.Args {
@@ -462,13 +473,21 @@ func (g *goldenRun) reproduce(c *atomiccli.Client, name, dir string, subst ...st
 	require.Equal(t, sample.Exit, res.ExitCode, "sample %s\nstdout: %s\nstderr: %s", name, res.Stdout, res.Stderr)
 
 	if sample.Exit != 0 {
+		kind, ok := g.kinds[name]
+		require.True(t, ok, "sample %s is a refusal with no Kind listed for it", name)
+		// Classify reads only the exit code from the error, so the golden's
+		// ExitError needs nothing else.
 		want := repo.Classify(name, golden(t, name), &atomiccli.ExitError{Sub: cmd.Sub, Code: sample.Exit})
+		require.Equal(t, kind, want.Kind, "sample %s: the golden itself classifies as %v", name, want.Kind)
 		got := repo.Classify(name, res, err)
-		require.Equal(t, want.Kind, got.Kind, "sample %s: message %q", name, got.Message)
+		require.Equal(t, kind, got.Kind, "sample %s: message %q", name, got.Message)
 		return res, args
 	}
+	// A JSON command can still print something else: `identity whoami` with no
+	// default identity prints a warning, not a document. Only a sample whose
+	// own stdout is JSON has keys to compare.
 	isJSON := slices.Contains(args, "--json") || slices.Contains(args, "--format=json")
-	if isJSON && name != "identity-whoami-none" {
+	if want := golden(t, name).Stdout; isJSON && json.Valid(want) {
 		require.Equal(t, jsonKeys(t, golden(t, name).Stdout), jsonKeys(t, res.Stdout), "sample %s: the keys differ", name)
 	}
 	return res, args
@@ -540,11 +559,35 @@ func withoutCoreDumps(t *testing.T, f func()) {
 // TestInterop_Goldens runs the commands of the golden samples again, in the
 // order and the states scripts/capture-golden.sh made them in, and checks
 // that the installed binary still answers as the samples say.
+//
+// It is not parallel: add-panic lowers the whole process's core-file limit,
+// and a sequential test finishes before any parallel one starts.
 func TestInterop_Goldens(t *testing.T) {
-	t.Parallel()
 	a := findAtomic(t)
 	s := newSandbox(t, a)
-	g := &goldenRun{t: t, s: s, idx: loadGoldenIndex(t), done: map[string]bool{}}
+	g := &goldenRun{t: t, s: s, idx: loadGoldenIndex(t), done: map[string]bool{}, kinds: map[string]repo.Kind{
+		"status-not-repository":        repo.NotRepository,
+		"status-moved":                 repo.MovedWorkingCopy,
+		"log-moved":                    repo.MovedWorkingCopy,
+		"log-view-not-found":           repo.Internal,
+		"record-nothing":               repo.NothingToRecord,
+		"record-conflict-markers":      repo.ConflictMarkers,
+		"record-identity-missing":      repo.IdentityMissing,
+		"identity-show-missing":        repo.IdentityMissing,
+		"view-create-exists":           repo.ViewExists,
+		"view-create-too-long":         repo.InvalidArgument,
+		"view-create-invalid":          repo.InvalidArgument,
+		"parse-unknown-arg":            repo.InvalidArgument,
+		"view-switch-not-found":        repo.ViewNotFound,
+		"view-switch-unrecorded":       repo.UnrecordedChanges,
+		"add-panic":                    repo.Panic,
+		"push-no-origin":               repo.RemoteNotConfigured,
+		"push-closed-port":             repo.Offline,
+		"push-bad-identity":            repo.IdentityMissing,
+		"view-list-remote-closed-port": repo.Offline,
+		"clone-closed-port":            repo.Offline,
+		"clone-target-exists":          repo.TargetExists,
+	}}
 	require.Equal(t, goldenVersion, g.idx.Atomic)
 
 	// skipped are the samples this suite cannot make offline on its own.
@@ -753,14 +796,19 @@ func TestInterop_Goldens(t *testing.T) {
 	// A closed port, standing in for the one the capture picked.
 	cloneArgs := g.idx.Samples["clone-closed-port"].Args
 	capturedURL := cloneArgs[len(cloneArgs)-2]
+	// The samples' own scheme and path, so that only the port differs from
+	// the captured command; repo's calls take only https (interopClosedURL).
 	closedURL := "http://127.0.0.1:1/workspaces/w/projects/p/code"
 	s.remoteAdd(main, true, "origin", closedURL)
-	g.reproduce(s.client, "push-closed-port", main.dir, capturedURL, closedURL)
-	g.reproduce(s.client, "push-bad-identity", main.dir, capturedURL, closedURL)
-	g.reproduce(s.client, "view-list-remote-closed-port", main.dir, capturedURL, closedURL)
+	g.reproduce(s.client, "push-closed-port", main.dir)
+	g.reproduce(s.client, "push-bad-identity", main.dir)
+	g.reproduce(s.client, "view-list-remote-closed-port", main.dir)
 	clones, _ := s.mkdir("clones")
-	g.reproduce(s.client, "clone-closed-port", clones, capturedURL, closedURL)
-	_, err = s.tmp.Lstat(filepath.Join("clones", "closed-port"))
+	_, args = g.reproduce(s.client, "clone-closed-port", clones, capturedURL, closedURL)
+	target, err := filepath.Rel(s.dir, args[len(args)-1])
+	require.NoError(t, err)
+	require.True(t, filepath.IsLocal(target), "the clone target %s is outside the sandbox", args[len(args)-1])
+	_, err = s.tmp.Lstat(target)
 	require.ErrorIs(t, err, fs.ErrNotExist)
 	g.reproduce(s.client, "clone-target-exists", filepath.Join(s.dir, "work"), capturedURL, closedURL)
 
