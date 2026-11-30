@@ -1,5 +1,6 @@
-// Package app is the editor's program edge: the Host it runs on and the
-// settings it reads from the DOCEDIT_* environment variables.
+// Package app is the editor's program edge: the Host it runs on, the
+// settings it reads from the DOCEDIT_* environment variables, and Init, which
+// wires every other package together into the HTTPS Service main runs.
 //
 // The Host is the one place where the real network, disk, programs, random
 // source and clock are named. os.go builds the OS-backed Host; every other
