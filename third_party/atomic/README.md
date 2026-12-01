@@ -4,7 +4,8 @@
 its gRPC contract. Nothing in it is edited here.
 
 - **Repository:** https://github.com/atomicdotdev/atomic
-- **Commit:** `bf9893adb57dccbaa8f7e14277e02d060d74bf53`
+- **Commit:** `bf9893adb57dccbaa8f7e14277e02d060d74bf53`, the commit Atomic's
+  `v0.22.1` tag points at
 - **Source path:** `libatomic/proto/atomic/`, copied to `proto/atomic/` at the
   same relative paths
 
