@@ -1162,6 +1162,7 @@ async fn answer_unauthorized(
     }
     let mut authorization = None;
     let mut length = 0;
+    let mut chunked = false;
     loop {
         line.clear();
         if read.read_line(&mut line).await? == 0 {
@@ -1176,13 +1177,38 @@ async fn answer_unauthorized(
             if name.eq_ignore_ascii_case("authorization") {
                 authorization = Some(value.to_owned());
             } else if name.eq_ignore_ascii_case("content-length") {
-                length = value.parse().unwrap_or(0);
+                length = value.parse().unwrap();
+            } else if name.eq_ignore_ascii_case("transfer-encoding") {
+                chunked = value.eq_ignore_ascii_case("chunked");
             }
         }
     }
     recorded.lock().unwrap().push(authorization);
-    let mut body = vec![0; length];
-    read.read_exact(&mut body).await?;
+    // Read the whole body before answering: closing with unread data would
+    // reset the connection, and the client would see that instead of the 401.
+    if chunked {
+        loop {
+            line.clear();
+            read.read_line(&mut line).await?;
+            let size = line.trim_end().split(';').next().unwrap_or_default();
+            let size = usize::from_str_radix(size, 16).unwrap();
+            if size == 0 {
+                // The trailer section, ending at a blank line.
+                loop {
+                    line.clear();
+                    if read.read_line(&mut line).await? == 0 || line.trim_end().is_empty() {
+                        break;
+                    }
+                }
+                break;
+            }
+            let mut chunk = vec![0; size + 2];
+            read.read_exact(&mut chunk).await?;
+        }
+    } else {
+        let mut body = vec![0; length];
+        read.read_exact(&mut body).await?;
+    }
     write
         .write_all(b"HTTP/1.1 401 Unauthorized\r\ncontent-length: 0\r\nconnection: close\r\n\r\n")
         .await?;
@@ -1278,6 +1304,16 @@ async fn a_push_sends_a_token_signed_by_the_sidecars_identity() {
         );
     }
     assert!(!status.message().contains("Bearer"), "{}", status.message());
+    // Nor anywhere else in the status: its details or its metadata.
+    let details = String::from_utf8_lossy(status.details()).into_owned();
+    let metadata = format!("{:?}", status.metadata());
+    for authorization in &authorizations {
+        let token = bearer(authorization);
+        assert!(!details.contains(token), "{details}");
+        assert!(!metadata.contains(token), "{metadata}");
+    }
+    assert!(!details.contains("Bearer"), "{details}");
+    assert!(!metadata.contains("Bearer"), "{metadata}");
 
     running.stop().await;
 }
@@ -1435,6 +1471,19 @@ async fn a_push_that_brings_credentials_or_a_target_is_permission_denied_offline
         "{:?}",
         stub.authorizations()
     );
+
+    // Naming the sidecar's own identity is not a refusal: the push goes out.
+    let request = PushChangesRequest {
+        identity: Some(SIDECAR_IDENTITY.into()),
+        ..push_request(&repository)
+    };
+    let status = push(&running, request).await.unwrap_err();
+    assert!(
+        status.message().starts_with("atomic:REMOTE: "),
+        "{}",
+        status.message()
+    );
+    assert!(!stub.authorizations().is_empty());
 
     running.stop().await;
 }

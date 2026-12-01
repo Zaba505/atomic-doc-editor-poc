@@ -121,6 +121,9 @@ impl HostSync {
         let runtime = tokio::runtime::Handle::current();
         tokio::task::spawn_blocking(move || {
             let repo = handle.repository_readonly()?;
+            // As upstream: any failure to read a default remote, not only
+            // "none configured", falls back to origin. libatomic's own
+            // PushChanges handler resolves an empty name the same way.
             let name = remote.unwrap_or_else(|| {
                 repo.get_default_remote()
                     .map(|(name, _)| name)
