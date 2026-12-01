@@ -36,7 +36,7 @@ func samplePlan(t *testing.T) editor.PushPlan {
 			{Name: "feature", Scope: "draft", Parent: "dev", Current: true, Push: editor.PushStateLocalOnly},
 		},
 		Unrecorded: 2,
-		Identity:   alice,
+		Authors:    []repo.Author{alice},
 		Origin:     sampleOrigin(t),
 		CanPush:    true,
 	}
@@ -127,7 +127,6 @@ func TestPushConfirm(t *testing.T) {
 		require.Contains(t, got, "feature arrives as a draft view.")
 		require.Contains(t, got, "Not included: unsaved edits in the editor.")
 		require.Contains(t, got, "2 files have unrecorded edits; only recorded changes are pushed.")
-		require.NotContains(t, got, noIdentityText)
 		require.NotContains(t, got, noOriginSayText)
 	})
 
@@ -176,17 +175,23 @@ func TestPushConfirm(t *testing.T) {
 		}
 	})
 
-	t.Run("Confirm is disabled without an identity", func(t *testing.T) {
+	t.Run("before the first record, the lead names the sidecar's identity and Confirm is enabled", func(t *testing.T) {
 		plan := samplePlan(t)
-		plan.Identity, plan.CanPush = nil, false
+		plan.Authors = nil
 		body := confirm(t, plan)
 		button := confirmButton.FindStringSubmatch(body)
 		require.NotNil(t, button, body)
-		require.Equal(t, " disabled", button[1])
+		require.Empty(t, button[1])
 		got := text(body)
-		require.Contains(t, got, noIdentityText)
-		require.Contains(t, got, "Push view feature to origin (https://tenant.atomic.storage/workspaces/ws/projects/p/code).")
+		require.Contains(t, got, "Push view feature to origin (https://tenant.atomic.storage/workspaces/ws/projects/p/code) as the sidecar's identity.")
 		require.NotContains(t, got, noOriginSayText)
+	})
+
+	t.Run("two authors are joined in the lead", func(t *testing.T) {
+		plan := samplePlan(t)
+		plan.Authors = []repo.Author{alice, {Name: "bob"}}
+		got := text(confirm(t, plan))
+		require.Contains(t, got, "Push view feature to origin (https://tenant.atomic.storage/workspaces/ws/projects/p/code) as alice, bob.")
 	})
 
 	t.Run("Confirm is disabled without an origin", func(t *testing.T) {
@@ -199,10 +204,9 @@ func TestPushConfirm(t *testing.T) {
 		got := text(body)
 		require.Contains(t, got, noOriginSayText)
 		require.Contains(t, got, "Push view feature to origin as alice.")
-		require.NotContains(t, got, noIdentityText)
 	})
 
-	t.Run("Confirm follows the identity and origin alone", func(t *testing.T) {
+	t.Run("Confirm follows origin alone", func(t *testing.T) {
 		plan := samplePlan(t)
 		plan.CanPush = false
 		body := confirm(t, plan)
@@ -260,9 +264,9 @@ func TestPushSuccess(t *testing.T) {
 
 	t.Run("with a summary", func(t *testing.T) {
 		ed := &fakeEditor{pushed: editor.Pushed{
-			View:     "feature",
-			Identity: *alice,
-			Result:   repo.PushResult{Summary: "Push complete: 3 changes <sent>"},
+			View:    "feature",
+			Authors: []repo.Author{alice},
+			Result:  repo.PushResult{Summary: "Push complete: 3 changes <sent>"},
 		}}
 		w := postPush(t, ed, field{"view", "feature"})
 		got := requireDialog(t, w, http.StatusOK)
@@ -274,14 +278,28 @@ func TestPushSuccess(t *testing.T) {
 
 	t.Run("up to date", func(t *testing.T) {
 		ed := &fakeEditor{pushed: editor.Pushed{
-			View:     "feature",
-			Identity: repo.Identity{Name: "bob"},
-			Result:   repo.PushResult{UpToDate: true, Summary: "ignored"},
+			View:    "feature",
+			Authors: []repo.Author{{Name: "bob"}},
+			Result:  repo.PushResult{UpToDate: true, Summary: "ignored"},
 		}}
 		w := postPush(t, ed, field{"view", "feature"})
 		got := requireDialog(t, w, http.StatusOK)
 		require.Equal(t, "views-changed", w.Header().Get("HX-Trigger"))
 		require.Equal(t, "Push Pushed view feature to origin as bob. Already up to date Close", got)
+	})
+
+	t.Run("before the first record", func(t *testing.T) {
+		ed := &fakeEditor{pushed: editor.Pushed{View: "feature"}}
+		w := postPush(t, ed, field{"view", "feature"})
+		got := requireDialog(t, w, http.StatusOK)
+		require.Equal(t, "Push Pushed view feature to origin as the sidecar's identity. Close", got)
+	})
+
+	t.Run("two authors are joined", func(t *testing.T) {
+		ed := &fakeEditor{pushed: editor.Pushed{View: "feature", Authors: []repo.Author{alice, {Name: "bob"}}}}
+		w := postPush(t, ed, field{"view", "feature"})
+		got := requireDialog(t, w, http.StatusOK)
+		require.Equal(t, "Push Pushed view feature to origin as alice, bob. Close", got)
 	})
 }
 
@@ -328,13 +346,15 @@ func TestPushRefusals(t *testing.T) {
 		},
 		{
 			name:    "Auth",
-			refusal: &editor.Refusal{Reason: editor.Auth, Message: "atomic.storage refused identity alice", Atomic: pushAtomic(repo.Auth)},
-			want:    `atomic.storage refused identity alice. Check it with "atomic identity whoami" and register it with "atomic identity register https://atomic.storage".`,
+			refusal: &editor.Refusal{Reason: editor.Auth, Message: "atomic.storage refused the sidecar's identity", Atomic: pushAtomic(repo.Auth)},
+			want:    "atomic.storage refused the sidecar's identity. The sidecar's identity must be registered with atomic.storage; ATOMICD_IDENTITY picks which identity the sidecar uses.",
+			absent:  []string{"atomic identity"},
 		},
 		{
 			name:    "RemoteNotFound",
 			refusal: &editor.Refusal{Reason: editor.RemoteNotFound, Message: "origin's project wasn't found", Atomic: pushAtomic(repo.RemoteNotFound)},
-			want:    `project not found, or not visible to your identity (atomic.storage answers 404 for private projects). Check DOCEDIT_PROJECT_URL and register your identity with "atomic identity register https://atomic.storage".`,
+			want:    "project not found, or not visible to the sidecar's identity (atomic.storage answers 404 for private projects). Check DOCEDIT_PROJECT_URL, and that the sidecar's identity is registered with atomic.storage; ATOMICD_IDENTITY picks which identity the sidecar uses.",
+			absent:  []string{"atomic identity"},
 		},
 		{
 			name:    "Offline",
@@ -394,13 +414,6 @@ func TestPushOtherAnswers(t *testing.T) {
 		got := requireDialog(t, w, http.StatusConflict)
 		require.Contains(t, got, "the current view changed outside the editor (now <dev>); reload")
 		require.NotContains(t, w.Body.String(), "<dev>")
-	})
-
-	t.Run("NoIdentity is a 422 in #dialog", func(t *testing.T) {
-		ed := &fakeEditor{pushErr: &editor.Refusal{Reason: editor.NoIdentity, Message: "no identity"}}
-		w := postPush(t, ed, field{"view", "feature"})
-		got := requireDialog(t, w, http.StatusUnprocessableEntity)
-		require.Contains(t, got, noIdentityText)
 	})
 
 	t.Run("a form problem is a 422 in #dialog, and nothing is pushed", func(t *testing.T) {

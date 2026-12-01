@@ -19,7 +19,6 @@ import (
 // The messages and advice of Record's refusals, written out once.
 const (
 	nothingSelectedMessage = "select at least one file to record"
-	noIdentityMessage      = "no Atomic identity; recording and pushing are disabled"
 	notRecordableMessage   = "these files can't be recorded here:"
 	emptyFileMessage       = "Atomic 0.22.1 can record emptying a file as deleting it; keep at least one line"
 	conflictMessage        = "resolve the conflict markers in these files, then record:"
@@ -34,8 +33,8 @@ const (
 	adviceUseCLI         = "record or restore it with the CLI"
 )
 
-// alice is the identity the tests sign with.
-var alice = repo.Identity{Name: "alice", Email: "alice@example.com", ID: "ID-ALICE"}
+// alice is the author of every change the fake records.
+var alice = repo.Author{Name: "alice", Email: "alice@example.com"}
 
 // onDisk is a fakeFiles holding each named file with the given text, its
 // Stat size being the text's length.
@@ -62,7 +61,7 @@ func paths(t *testing.T, names ...string) []workspace.Path {
 // hashed answers every Record call with a change of the given hash.
 func hashed(hash string) func(context.Context, repo.RecordRequest) (repo.Change, error) {
 	return func(_ context.Context, req repo.RecordRequest) (repo.Change, error) {
-		return repo.Change{Hash: hash, Message: req.Message}, nil
+		return repo.Change{Hash: hash, Message: req.Message, Authors: []repo.Author{alice}}, nil
 	}
 }
 
@@ -195,15 +194,15 @@ func TestRecordDirtyModel(t *testing.T) {
 					onDiskFiles[name] = fl.text
 				}
 			}
-			r := &fakeRepo{statuses: []statusResult{{st: status("dev", entries...)}}, whoami: alice, onRecord: hashed("H1")}
+			r := &fakeRepo{statuses: []statusResult{{st: status("dev", entries...)}}, onRecord: hashed("H1")}
 			f := onDisk(t, onDiskFiles)
 			s := newService(t, config(r, f))
 
 			got, err := s.Record(t.Context(), editor.RecordRequest{View: "dev", Message: "msg", Paths: paths(t, tc.selected...)})
 			if tc.reason == 0 {
 				require.NoError(t, err)
-				require.Equal(t, editor.Recorded{Hash: "H1", Message: "msg", View: "dev", Identity: alice, Paths: paths(t, tc.selected...)}, got)
-				require.Equal(t, []repo.RecordRequest{{Identity: "alice", Message: "msg", Paths: tc.selected}}, r.Records())
+				require.Equal(t, editor.Recorded{Hash: "H1", Message: "msg", View: "dev", Authors: []repo.Author{alice}, Paths: paths(t, tc.selected...)}, got)
+				require.Equal(t, []repo.RecordRequest{{Message: "msg", Paths: tc.selected}}, r.Records())
 				return
 			}
 			ref := asRefusal(t, err)
@@ -276,7 +275,7 @@ func TestRecordPathChecks(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			r := &fakeRepo{statuses: []statusResult{{st: status("dev", entry(name, "modified", "M"))}}, whoami: alice}
+			r := &fakeRepo{statuses: []statusResult{{st: status("dev", entry(name, "modified", "M"))}}}
 			f := &fakeFiles{stats: map[string]statResult{name: tc.stat}, reads: map[string]readResult{name: tc.read}}
 			s := newService(t, config(r, f))
 
@@ -302,7 +301,7 @@ func TestRecordPathChecksFail(t *testing.T) {
 	for op, f := range cases {
 		t.Run(op, func(t *testing.T) {
 			t.Parallel()
-			r := &fakeRepo{statuses: []statusResult{{st: status("dev", entry(name, "modified", "M"))}}, whoami: alice}
+			r := &fakeRepo{statuses: []statusResult{{st: status("dev", entry(name, "modified", "M"))}}}
 			s := newService(t, config(r, f))
 
 			_, err := s.Record(t.Context(), editor.RecordRequest{View: "dev", Message: "msg", Paths: paths(t, name)})
@@ -325,7 +324,6 @@ func TestRecordSelectedOnly(t *testing.T) {
 			entry("c.md", "modified", "M"),
 			entry("d.md", "added", "A"),
 		)}},
-		whoami:   alice,
 		onRecord: hashed("XH5475WV6QIVFULLHASH"),
 	}
 	f := onDisk(t, map[string]string{"a.md": "a\n", "b.md": "b\n", "c.md": "c\n", "d.md": "d\n"})
@@ -334,13 +332,13 @@ func TestRecordSelectedOnly(t *testing.T) {
 	got, err := s.Record(t.Context(), editor.RecordRequest{View: "dev", Message: "tidy up", Paths: paths(t, "d.md", "a.md")})
 	require.NoError(t, err)
 	require.Equal(t, editor.Recorded{
-		Hash:     "XH5475WV6QIVFULLHASH",
-		Message:  "tidy up",
-		View:     "dev",
-		Identity: alice,
-		Paths:    paths(t, "d.md", "a.md"),
+		Hash:    "XH5475WV6QIVFULLHASH",
+		Message: "tidy up",
+		View:    "dev",
+		Authors: []repo.Author{alice},
+		Paths:   paths(t, "d.md", "a.md"),
 	}, got)
-	require.Equal(t, []repo.RecordRequest{{Identity: "alice", Message: "tidy up", Paths: []string{"d.md", "a.md"}}}, r.Records())
+	require.Equal(t, []repo.RecordRequest{{Message: "tidy up", Paths: []string{"d.md", "a.md"}}}, r.Records())
 	require.Equal(t, []string{"Stat", "Read", "Stat", "Read"}, f.Ops())
 }
 
@@ -359,7 +357,6 @@ func TestRecordFence(t *testing.T) {
 			{st: withState("EARLIERSTATE")},
 			{st: withState("RECORDSTATE")},
 		},
-		whoami:   alice,
 		onRecord: hashed("H"),
 	}
 	s := newService(t, config(r, onDisk(t, map[string]string{"a.md": "a\n"})))
@@ -368,9 +365,9 @@ func TestRecordFence(t *testing.T) {
 	require.NoError(t, err)
 	got, err := s.Record(t.Context(), editor.RecordRequest{View: "dev", Message: "m", Paths: paths(t, "a.md")})
 	require.NoError(t, err)
-	require.Equal(t, []repo.RecordRequest{{Identity: "alice", Message: "m", Paths: []string{"a.md"}, Expected: "RECORDSTATE"}}, r.Records())
-	require.Equal(t, editor.Recorded{Hash: "H", Message: "m", View: "dev", Identity: alice, Paths: paths(t, "a.md")}, got)
-	require.Equal(t, []string{"Status", "Status", "Whoami", "Record"}, r.Ops())
+	require.Equal(t, []repo.RecordRequest{{Message: "m", Paths: []string{"a.md"}, Expected: "RECORDSTATE"}}, r.Records())
+	require.Equal(t, editor.Recorded{Hash: "H", Message: "m", View: "dev", Authors: []repo.Author{alice}, Paths: paths(t, "a.md")}, got)
+	require.Equal(t, []string{"Status", "Status", "Record"}, r.Ops())
 }
 
 func TestRecordSelection(t *testing.T) {
@@ -379,7 +376,6 @@ func TestRecordSelection(t *testing.T) {
 		t.Parallel()
 		r := &fakeRepo{
 			statuses: []statusResult{{st: status("dev", entry("a.md", "modified", "M"), entry("b.md", "modified", "M"))}},
-			whoami:   alice,
 			onRecord: hashed("H"),
 		}
 		f := onDisk(t, map[string]string{"a.md": "a\n", "b.md": "b\n"})
@@ -388,12 +384,12 @@ func TestRecordSelection(t *testing.T) {
 		got, err := s.Record(t.Context(), editor.RecordRequest{View: "dev", Message: "m", Paths: paths(t, "b.md", "a.md", "b.md", "a.md")})
 		require.NoError(t, err)
 		require.Equal(t, paths(t, "b.md", "a.md"), got.Paths)
-		require.Equal(t, []repo.RecordRequest{{Identity: "alice", Message: "m", Paths: []string{"b.md", "a.md"}}}, r.Records())
+		require.Equal(t, []repo.RecordRequest{{Message: "m", Paths: []string{"b.md", "a.md"}}}, r.Records())
 		require.Equal(t, []string{"Stat", "Read", "Stat", "Read"}, f.Ops(), "each kept path is checked once")
 	})
 	t.Run("a repeated refused path is listed once", func(t *testing.T) {
 		t.Parallel()
-		r := &fakeRepo{statuses: []statusResult{{st: status("dev")}}, whoami: alice}
+		r := &fakeRepo{statuses: []statusResult{{st: status("dev")}}}
 		s := newService(t, config(r, &fakeFiles{}))
 
 		_, err := s.Record(t.Context(), editor.RecordRequest{View: "dev", Message: "m", Paths: paths(t, "a.md", "a.md")})
@@ -402,7 +398,7 @@ func TestRecordSelection(t *testing.T) {
 	})
 	t.Run("an empty selection is NothingSelected", func(t *testing.T) {
 		t.Parallel()
-		r := &fakeRepo{statuses: []statusResult{{st: status("dev", entry("a.md", "modified", "M"))}}, whoami: alice}
+		r := &fakeRepo{statuses: []statusResult{{st: status("dev", entry("a.md", "modified", "M"))}}}
 		f := &fakeFiles{}
 		s := newService(t, config(r, f))
 
@@ -415,7 +411,7 @@ func TestRecordSelection(t *testing.T) {
 	})
 	t.Run("a view mismatch is ViewChanged, before the selection is looked at", func(t *testing.T) {
 		t.Parallel()
-		r := &fakeRepo{statuses: []statusResult{{st: status("feature", entry("a.md", "modified", "M"))}}, whoami: alice}
+		r := &fakeRepo{statuses: []statusResult{{st: status("feature", entry("a.md", "modified", "M"))}}}
 		f := onDisk(t, map[string]string{"a.md": "a\n"})
 		s := newService(t, config(r, f))
 
@@ -430,113 +426,31 @@ func TestRecordSelection(t *testing.T) {
 	})
 }
 
-func TestRecordIdentity(t *testing.T) {
+// TestRecordNoIdentity is sidecar design SD4 from the editor's side: record
+// asks for no identity, sends none, and reports who signed from the change.
+func TestRecordNoIdentity(t *testing.T) {
 	t.Parallel()
-	t.Run("Config.Identity is resolved by name and Whoami isn't called", func(t *testing.T) {
-		t.Parallel()
-		work := repo.Identity{Name: "alice-work", Email: "alice@work.example"}
-		r := &fakeRepo{
-			statuses: []statusResult{{st: status("dev", entry("a.md", "modified", "M"))}},
-			byName:   work,
-			whoami:   alice,
-			onRecord: hashed("H"),
-		}
-		c := config(r, onDisk(t, map[string]string{"a.md": "a\n"}))
-		c.Identity = "alice-work"
-		s := newService(t, c)
-
-		got, err := s.Record(t.Context(), editor.RecordRequest{View: "dev", Message: "m", Paths: paths(t, "a.md")})
-		require.NoError(t, err)
-		require.Equal(t, work, got.Identity)
-		require.Equal(t, "alice-work", r.Records()[0].Identity)
-		require.Equal(t, []string{"Status", "IdentityByName", "Record"}, r.Ops())
-		require.Equal(t, "alice-work", r.Calls()[1].Arg)
-	})
-	t.Run("unset, Whoami's identity signs", func(t *testing.T) {
-		t.Parallel()
-		r := &fakeRepo{
-			statuses: []statusResult{{st: status("dev", entry("a.md", "modified", "M"))}},
-			whoami:   alice,
-			onRecord: hashed("H"),
-		}
-		s := newService(t, config(r, onDisk(t, map[string]string{"a.md": "a\n"})))
-
-		got, err := s.Record(t.Context(), editor.RecordRequest{View: "dev", Message: "m", Paths: paths(t, "a.md")})
-		require.NoError(t, err)
-		require.Equal(t, alice, got.Identity)
-		require.Equal(t, "alice", r.Records()[0].Identity)
-		require.Equal(t, []string{"Status", "Whoami", "Record"}, r.Ops())
-	})
-	missing := map[string]func(r *fakeRepo, c *editor.Config){
-		"ErrNoIdentity from Whoami": func(r *fakeRepo, _ *editor.Config) {
-			r.whoamiErr = repo.ErrNoIdentity
-		},
-		"ErrIdentityNotFound from IdentityByName": func(r *fakeRepo, c *editor.Config) {
-			r.byNameErr = fmt.Errorf("identity: %w", repo.ErrIdentityNotFound)
-			c.Identity = "nobody"
-		},
-		"ErrNoIdentity from IdentityByName": func(r *fakeRepo, c *editor.Config) {
-			r.byNameErr = repo.ErrNoIdentity
-			c.Identity = "nobody"
+	bob := repo.Author{Name: "bob", Email: "bob@example.com"}
+	r := &fakeRepo{
+		statuses: []statusResult{{st: status("dev", entry("a.md", "modified", "M"))}},
+		onRecord: func(_ context.Context, req repo.RecordRequest) (repo.Change, error) {
+			return repo.Change{Hash: "H", Message: req.Message, Authors: []repo.Author{bob}}, nil
 		},
 	}
-	for name, set := range missing {
-		t.Run(name+" is NoIdentity", func(t *testing.T) {
-			t.Parallel()
-			r := &fakeRepo{statuses: []statusResult{{st: status("dev", entry("a.md", "modified", "M"))}}}
-			f := onDisk(t, map[string]string{"a.md": "a\n"})
-			c := config(r, f)
-			set(r, &c)
-			s := newService(t, c)
+	s := newService(t, config(r, onDisk(t, map[string]string{"a.md": "a\n"})))
 
-			_, err := s.Record(t.Context(), editor.RecordRequest{View: "dev", Message: "m", Paths: paths(t, "a.md")})
-			ref := asRefusal(t, err)
-			require.Equal(t, editor.NoIdentity, ref.Reason)
-			require.Equal(t, noIdentityMessage, ref.Message)
-			require.Nil(t, ref.Atomic)
-			require.Empty(t, f.Ops(), "no file is checked")
-			require.Empty(t, r.Records())
-		})
-	}
-	t.Run("any other identity error is a failure", func(t *testing.T) {
-		t.Parallel()
-		boom := &repo.Error{Op: "identity", Kind: repo.Internal, Exit: 1}
-		r := &fakeRepo{statuses: []statusResult{{st: status("dev", entry("a.md", "modified", "M"))}}, whoamiErr: boom}
-		f := onDisk(t, map[string]string{"a.md": "a\n"})
-		s := newService(t, config(r, f))
-
-		_, err := s.Record(t.Context(), editor.RecordRequest{View: "dev", Message: "m", Paths: paths(t, "a.md")})
-		var ref *editor.Refusal
-		require.False(t, errors.As(err, &ref))
-		var re *repo.Error
-		require.ErrorAs(t, err, &re)
-		require.Same(t, boom, re)
-		require.Empty(t, f.Ops())
-		require.Empty(t, r.Records())
-	})
-	t.Run("an identity failure doesn't name the identity", func(t *testing.T) {
-		t.Parallel()
-		boom := &repo.Error{Op: "identity", Kind: repo.Internal, Exit: 1}
-		r := &fakeRepo{
-			statuses:  []statusResult{{st: status("dev", entry("a.md", "modified", "M"))}},
-			byNameErr: fmt.Errorf("identity %q: %w", "alice-work", boom),
-		}
-		c := config(r, onDisk(t, map[string]string{"a.md": "a\n"}))
-		c.Identity = "alice-work"
-		s := newService(t, c)
-
-		_, err := s.Record(t.Context(), editor.RecordRequest{View: "dev", Message: "m", Paths: paths(t, "a.md")})
-		var re *repo.Error
-		require.ErrorAs(t, err, &re)
-		require.Same(t, boom, re)
-		require.NotContains(t, err.Error(), "alice-work")
-	})
+	got, err := s.Record(t.Context(), editor.RecordRequest{View: "dev", Message: "m", Paths: paths(t, "a.md")})
+	require.NoError(t, err)
+	require.Equal(t, []repo.Author{bob}, got.Authors)
+	require.Len(t, r.Records(), 1)
+	require.Empty(t, r.Records()[0].Identity)
+	require.Equal(t, []string{"Status", "Record"}, r.Ops())
 }
 
 func TestRecordStatusFails(t *testing.T) {
 	t.Parallel()
 	boom := &repo.Error{Op: "status", Kind: repo.Internal, Exit: 1}
-	r := &fakeRepo{statuses: []statusResult{{err: fmt.Errorf("status of %s: %w", "secret/plan.md", boom)}}, whoami: alice}
+	r := &fakeRepo{statuses: []statusResult{{err: fmt.Errorf("status of %s: %w", "secret/plan.md", boom)}}}
 	f := onDisk(t, map[string]string{"secret/plan.md": "a\n"})
 	s := newService(t, config(r, f))
 
@@ -566,7 +480,7 @@ func TestRecordAtomicAnswers(t *testing.T) {
 	}{
 		{repo.NothingToRecord, editor.NothingToRecord, nothingToRecordMessage},
 		{repo.ConflictMarkers, editor.ConflictMarkers, conflictMessage},
-		{repo.IdentityMissing, editor.NoIdentity, "the identity alice doesn't exist on this machine"},
+		{repo.IdentityMissing, 0, ""},
 		{repo.Locked, editor.Locked, lockedMessage},
 		{repo.Timeout, 0, ""},
 		{repo.Internal, 0, ""},
@@ -577,7 +491,6 @@ func TestRecordAtomicAnswers(t *testing.T) {
 			atomicErr := &repo.Error{Op: "record", Kind: tc.kind, Message: name + ": " + message, Exit: 1, Err: errors.New("exit status 1")}
 			r := &fakeRepo{
 				statuses: []statusResult{{st: status("dev", entry(name, "modified", "M"))}},
-				whoami:   alice,
 				onRecord: func(context.Context, repo.RecordRequest) (repo.Change, error) {
 					return repo.Change{}, fmt.Errorf("run: %w", atomicErr)
 				},
@@ -608,31 +521,28 @@ func TestRecordAtomicAnswers(t *testing.T) {
 
 func TestRecordContext(t *testing.T) {
 	t.Parallel()
-	for identity, lookup := range map[string]string{"alice": "IdentityByName", "": "Whoami"} {
-		t.Run("the reads run under the request context with CLITimeout, via "+lookup, func(t *testing.T) {
-			t.Parallel()
-			synctest.Test(t, func(t *testing.T) {
-				start := time.Now()
-				r := &fakeRepo{statuses: []statusResult{{st: status("dev", entry("a.md", "modified", "M"))}}, byName: alice, whoami: alice, onRecord: hashed("H")}
-				c := config(r, onDisk(t, map[string]string{"a.md": "a\n"}))
-				c.Identity = identity
-				s := newService(t, c)
+	t.Run("the reads run under the request context with CLITimeout", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			start := time.Now()
+			r := &fakeRepo{statuses: []statusResult{{st: status("dev", entry("a.md", "modified", "M"))}}, onRecord: hashed("H")}
+			c := config(r, onDisk(t, map[string]string{"a.md": "a\n"}))
+			s := newService(t, c)
 
-				_, err := s.Record(t.Context(), editor.RecordRequest{View: "dev", Message: "m", Paths: paths(t, "a.md")})
-				require.NoError(t, err)
-				calls := r.Calls()
-				require.Equal(t, []string{"Status", lookup, "Record"}, r.Ops())
-				for _, call := range calls {
-					require.True(t, call.HasDeadline, call.Op)
-					require.Equal(t, start.Add(c.CLITimeout), call.Deadline, call.Op)
-					require.NoError(t, call.Err, call.Op)
-				}
-			})
+			_, err := s.Record(t.Context(), editor.RecordRequest{View: "dev", Message: "m", Paths: paths(t, "a.md")})
+			require.NoError(t, err)
+			calls := r.Calls()
+			require.Equal(t, []string{"Status", "Record"}, r.Ops())
+			for _, call := range calls {
+				require.True(t, call.HasDeadline, call.Op)
+				require.Equal(t, start.Add(c.CLITimeout), call.Deadline, call.Op)
+				require.NoError(t, call.Err, call.Op)
+			}
 		})
-	}
+	})
 	t.Run("a cancelled request context reaches the reads", func(t *testing.T) {
 		t.Parallel()
-		r := &fakeRepo{statuses: []statusResult{{st: status("dev", entry("a.md", "modified", "M"))}}, whoami: alice}
+		r := &fakeRepo{statuses: []statusResult{{st: status("dev", entry("a.md", "modified", "M"))}}}
 		s := newService(t, config(r, onDisk(t, map[string]string{"a.md": "a\n"})))
 		ctx, cancel := context.WithCancel(t.Context())
 		cancel()
@@ -640,10 +550,9 @@ func TestRecordContext(t *testing.T) {
 		_, err := s.Record(ctx, editor.RecordRequest{View: "dev", Message: "m", Paths: paths(t, "a.md")})
 		require.NoError(t, err, "the fakes ignore their context")
 		calls := r.Calls()
-		require.Equal(t, []string{"Status", "Whoami", "Record"}, r.Ops())
+		require.Equal(t, []string{"Status", "Record"}, r.Ops())
 		require.ErrorIs(t, calls[0].Err, context.Canceled)
-		require.ErrorIs(t, calls[1].Err, context.Canceled)
-		require.NoError(t, calls[2].Err, "the record doesn't derive from the request")
+		require.NoError(t, calls[1].Err, "the record doesn't derive from the request")
 	})
 	t.Run("cancelling the request context doesn't cancel the record", func(t *testing.T) {
 		t.Parallel()
@@ -653,7 +562,6 @@ func TestRecordContext(t *testing.T) {
 			var start time.Time
 			r := &fakeRepo{
 				statuses: []statusResult{{st: status("dev", entry("a.md", "modified", "M"))}},
-				whoami:   alice,
 				onRecord: func(rctx context.Context, _ repo.RecordRequest) (repo.Change, error) {
 					start = time.Now()
 					cancel()
@@ -666,7 +574,7 @@ func TestRecordContext(t *testing.T) {
 			got, err := s.Record(ctx, editor.RecordRequest{View: "dev", Message: "m", Paths: paths(t, "a.md")})
 			require.NoError(t, err)
 			require.Equal(t, "H", got.Hash)
-			rec := r.Calls()[2]
+			rec := r.Calls()[1]
 			require.Equal(t, "Record", rec.Op)
 			require.NoError(t, rec.Err, "the request's cancellation didn't reach the record")
 			require.True(t, rec.HasDeadline)
@@ -677,7 +585,6 @@ func TestRecordContext(t *testing.T) {
 		t.Parallel()
 		r := &fakeRepo{
 			statuses: []statusResult{{st: status("dev", entry("a.md", "modified", "M"))}},
-			whoami:   alice,
 		}
 		c := config(r, onDisk(t, map[string]string{"a.md": "a\n"}))
 		lifetime, stop := context.WithCancel(context.Background())
@@ -694,7 +601,7 @@ func TestRecordContext(t *testing.T) {
 		require.ErrorIs(t, err, context.Canceled)
 		calls := r.Calls()
 		require.NoError(t, calls[0].Err, "the reads don't derive from Lifetime")
-		require.ErrorIs(t, calls[2].Err, context.Canceled)
+		require.ErrorIs(t, calls[1].Err, context.Canceled)
 	})
 }
 
@@ -707,7 +614,6 @@ func TestRecordPushState(t *testing.T) {
 			t.Parallel()
 			r := &fakeRepo{
 				statuses: []statusResult{{st: status("dev", entry("a.md", "modified", "M"))}},
-				whoami:   alice,
 				views:    before,
 			}
 			r.onRecord = func(context.Context, repo.RecordRequest) (repo.Change, error) {
@@ -752,7 +658,6 @@ func TestRecordBusy(t *testing.T) {
 		unblock := make(chan struct{})
 		r := &fakeRepo{
 			statuses: []statusResult{{st: status("dev", entry(name, "modified", "M"))}},
-			whoami:   alice,
 			onStatus: func(_ context.Context, n int) {
 				if n == 0 {
 					<-unblock
@@ -799,7 +704,6 @@ func TestRecordHoldsTheSemaphore(t *testing.T) {
 		unblock := make(chan struct{})
 		r := &fakeRepo{
 			statuses: []statusResult{{st: status("dev", entry("a.md", "modified", "M"))}},
-			whoami:   alice,
 			onRecord: func(context.Context, repo.RecordRequest) (repo.Change, error) {
 				<-unblock
 				return repo.Change{Hash: "H"}, nil
@@ -834,7 +738,7 @@ func TestRecordHoldsTheSemaphore(t *testing.T) {
 func TestRecordEmptiedAfterStat(t *testing.T) {
 	t.Parallel()
 	const name = "a.md"
-	r := &fakeRepo{statuses: []statusResult{{st: status("dev", entry(name, "modified", "M"))}}, whoami: alice}
+	r := &fakeRepo{statuses: []statusResult{{st: status("dev", entry(name, "modified", "M"))}}}
 	f := &fakeFiles{
 		stats: map[string]statResult{name: regular(3)},
 		reads: map[string]readResult{name: {doc: document(t, mustPath(t, name), "")}},

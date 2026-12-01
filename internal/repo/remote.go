@@ -92,13 +92,15 @@ func Clone(ctx context.Context, r Runner, req CloneRequest) error {
 }
 
 // Push runs exactly `push --from-view=<View> --to-view=<View> --timeout=<s>
-// --identity=<Identity> -- origin` in the working copy, holding the Repo's
+// [--identity=<Identity>] -- origin` in the working copy, holding the Repo's
 // mutex for that command only (D21, design §3.5). It never passes --force,
-// --dry-run or -n.
+// --dry-run or -n. An empty Identity leaves out --identity, so atomic pushes
+// as its default identity: the editor no longer names one (sidecar design
+// SD4, §4.6).
 //
 // It refuses, running nothing, a Remote other than "origin" (design §8.2), an
-// empty View or Identity (D7), and a RequestTimeout under one second or not a
-// whole number of seconds. No refusal repeats the view or the identity. A
+// empty View, and a RequestTimeout under one second or not a whole number of
+// seconds. No refusal repeats the view or the identity. A
 // classified failure's Error text does not either, but its [Error.Message] is
 // atomic's own last ✗ line, which can hold the remote's URL.
 //
@@ -121,19 +123,20 @@ func (r *Repo) Push(ctx context.Context, req PushRequest) (PushResult, error) {
 		return PushResult{}, errors.New(`repo: push: the remote must be "origin"`)
 	case req.View == "":
 		return PushResult{}, errors.New("repo: push: view is empty")
-	case req.Identity == "":
-		return PushResult{}, errors.New("repo: push: identity is empty")
 	case strings.IndexByte(req.View, 0) >= 0 || strings.IndexByte(req.Identity, 0) >= 0:
 		return PushResult{}, errors.New("repo: push: view or identity contains a NUL byte")
 	}
+	flags := []string{
+		"--from-view=" + req.View,
+		"--to-view=" + req.View,
+		"--timeout=" + secs,
+	}
+	if req.Identity != "" {
+		flags = append(flags, "--identity="+req.Identity)
+	}
 	res, err := r.run(ctx, opPush, atomiccli.Command{
-		Sub: []string{"push"},
-		Flags: []string{
-			"--from-view=" + req.View,
-			"--to-view=" + req.View,
-			"--timeout=" + secs,
-			"--identity=" + req.Identity,
-		},
+		Sub:      []string{"push"},
+		Flags:    flags,
 		Operands: []string{originRemote},
 	})
 	if err != nil {

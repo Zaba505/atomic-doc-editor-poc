@@ -11,6 +11,7 @@ import (
 	"github.com/z5labs/humus/hypermedia"
 
 	"github.com/Zaba505/atomic-doc-editor-poc/internal/editor"
+	"github.com/Zaba505/atomic-doc-editor-poc/internal/repo"
 	"github.com/Zaba505/atomic-doc-editor-poc/internal/workspace"
 )
 
@@ -53,7 +54,6 @@ type changesView struct {
 	FormView     string // the form's hidden view: View, or the view a re-rendered form was submitted on
 	Entries      []changeEntry
 	AddedWarning bool
-	Form         bool   // an effective identity exists, so the panel has the record form
 	Message      string // the message the form keeps, or ""
 	Problem      *panelProblem
 }
@@ -62,17 +62,15 @@ type changesView struct {
 type changeEntry struct {
 	Path, Code string
 	Advice     string // what to do with an entry that isn't recordable, or ""
-	Box        bool   // the entry has a checkbox: it is recordable and the panel has a form
+	Box        bool   // the entry has a checkbox: it is recordable
 	Checked    bool
 }
 
 // panelProblem is why the panel was re-rendered rather than recorded: the
-// form's problems or a refusal's message, the paths behind a refusal, or the
-// missing identity.
+// form's problems or a refusal's message, and the paths behind a refusal.
 type panelProblem struct {
-	Messages   []string
-	Blockers   []editor.Blocker
-	NoIdentity bool
+	Messages []string
+	Blockers []editor.Blocker
 }
 
 // newChangesView is cv as the panel shows it, with the recordable entries
@@ -83,7 +81,6 @@ func newChangesView(cv editor.ChangesView, checked []string, message string) cha
 		View:         cv.View,
 		FormView:     cv.View,
 		AddedWarning: cv.AddedWarning,
-		Form:         cv.Identity != nil,
 		Message:      message,
 		Entries:      make([]changeEntry, 0, len(cv.Entries)),
 	}
@@ -91,11 +88,11 @@ func newChangesView(cv editor.ChangesView, checked []string, message string) cha
 		ce := changeEntry{
 			Path:    e.Path,
 			Code:    e.Code,
-			Box:     v.Form && e.Recordable,
-			Checked: v.Form && e.Recordable && slices.Contains(checked, e.Path),
+			Box:     e.Recordable,
+			Checked: e.Recordable && slices.Contains(checked, e.Path),
 		}
 		// A recordable entry's advice is "record it first", which the
-		// panel itself offers, or can't while there is no identity.
+		// panel itself offers.
 		if !e.Recordable {
 			ce.Advice = e.Advice
 		}
@@ -127,12 +124,12 @@ type recordForm struct {
 
 // recordedView is the data of a successful record's response.
 type recordedView struct {
-	Changes  *changesView // the fresh panel, or nil when it couldn't be read
-	Hash     string       // the first 12 characters of the change's hash
-	Message  string
-	View     string
-	Files    string // "1 file" or "<n> files"
-	Identity string
+	Changes *changesView // the fresh panel, or nil when it couldn't be read
+	Hash    string       // the first 12 characters of the change's hash
+	Message string
+	View    string
+	Files   string // "1 file" or "<n> files"
+	Authors string // the change's authors' names, or the sidecar's identity when it has none
 }
 
 // record serves POST /changes: it records the ticked files as one change
@@ -192,11 +189,11 @@ func (u *ui) record(w http.ResponseWriter, r *http.Request) error {
 		return u.recordError(w, r, f, err)
 	}
 	done := recordedView{
-		Hash:     shortHash(rec.Hash),
-		Message:  rec.Message,
-		View:     rec.View,
-		Files:    fileCount(len(rec.Paths)),
-		Identity: rec.Identity.Name,
+		Hash:    shortHash(rec.Hash),
+		Message: rec.Message,
+		View:    rec.View,
+		Files:   fileCount(len(rec.Paths)),
+		Authors: signedBy(rec.Authors),
 	}
 	cv, err := u.editor.Changes(r.Context())
 	if err != nil {
@@ -213,8 +210,8 @@ func (u *ui) record(w http.ResponseWriter, r *http.Request) error {
 	return render(w, u.tmpl, http.StatusOK, "recorded", done)
 }
 
-// recordError answers a failed Record: a refusal about the selection, or
-// the missing identity, is a 422 re-render, and ViewChanged a 409 one; a
+// recordError answers a failed Record: a refusal about the selection is a
+// 422 re-render, and ViewChanged a 409 one; a
 // Busy or Locked refusal is the 503 into #flash; anything else is returned,
 // for the ErrorPage.
 func (u *ui) recordError(w http.ResponseWriter, r *http.Request, f recordForm, err error) error {
@@ -225,8 +222,6 @@ func (u *ui) recordError(w http.ResponseWriter, r *http.Request, f recordForm, e
 	switch ref.Reason {
 	case editor.NothingSelected, editor.EmptyFile, editor.ConflictMarkers, editor.NotRecordable, editor.NothingToRecord:
 		return u.rerender(w, r, http.StatusUnprocessableEntity, f, &panelProblem{Messages: []string{ref.Message}, Blockers: ref.Entries})
-	case editor.NoIdentity:
-		return u.rerender(w, r, http.StatusUnprocessableEntity, f, &panelProblem{NoIdentity: true})
 	case editor.ViewChanged:
 		return u.rerender(w, r, http.StatusConflict, f, &panelProblem{Messages: []string{ref.Message}})
 	}
@@ -268,6 +263,23 @@ func dedupe(values []string) []string {
 		}
 	}
 	return out
+}
+
+// sidecarIdentity names the signer before the first record of a run, when
+// the editor has no change to read an author from (sidecar design §4.6).
+const sidecarIdentity = "the sidecar's identity"
+
+// signedBy is the names of authors, joined with ", ", or sidecarIdentity
+// when there are none.
+func signedBy(authors []repo.Author) string {
+	if len(authors) == 0 {
+		return sidecarIdentity
+	}
+	names := make([]string, 0, len(authors))
+	for _, a := range authors {
+		names = append(names, a.Name)
+	}
+	return strings.Join(names, ", ")
 }
 
 // shortHash is the first 12 characters of a change's hash, as the flash

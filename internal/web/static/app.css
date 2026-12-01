@@ -303,8 +303,7 @@ body {
 }
 
 #changes .warning,
-#changes .problem,
-#changes .no-identity {
+#changes .problem {
   margin: 0 0 0.5rem;
   padding: 0.4rem 0.75rem;
   border: 1px solid #e8d48a;
@@ -346,13 +345,6 @@ body {
   background: #e9f7ec;
 }
 
-#changes .problem .no-identity {
-  margin: 0;
-  padding: 0;
-  border: 0;
-  background: none;
-}
-
 /* The viewbar (design §5.2): the view select, New view…, the push state and
    the identity, in the header. */
 #viewbar {
@@ -379,13 +371,6 @@ body {
 #viewbar .identity {
   flex-basis: 100%;
   margin: 0;
-}
-
-#banner .no-identity {
-  margin: 0;
-  padding: 0.4rem 1rem;
-  background: #fff4ce;
-  border-bottom: 1px solid #e8d48a;
 }
 
 .flash-note {
@@ -460,7 +445,6 @@ body {
 }
 
 #dialog .push-confirm .warning,
-#dialog .push-confirm .no-identity,
 #dialog .push-confirm .no-origin {
   padding: 0.4rem 0.6rem;
   border: 1px solid #e8d48a;

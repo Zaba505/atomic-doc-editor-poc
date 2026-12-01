@@ -19,7 +19,7 @@
 {{- else}}
 <button type="button" class="view-filter" hx-get="{{.ToggleURL}}" hx-target="#viewbar" hx-swap="outerHTML">Show all views</button>
 {{- end}}
-<p class="identity">{{with .Identity}}identity: {{.Name}}{{with .Email}} &lt;{{.}}&gt;{{end}} (signs records and pushes){{else}}identity: none (recording and pushing are disabled){{end}}</p>
+<p class="identity">signed by {{range $i, $s := .Signers}}{{if $i}}, {{end}}{{$s.Name}}{{with $s.Email}} &lt;{{.}}&gt;{{end}}{{else}}the sidecar's identity{{end}}</p>
 </div>
 {{- end}}
 
@@ -37,7 +37,6 @@
 
 {{define "views-banner" -}}
 {{with .NeedsReindex}}<p class="warning">{{.}}</p>{{end}}
-{{- if .NoIdentity}}{{template "no-identity"}}{{end}}
 {{- end}}
 
 {{define "view-notices" -}}

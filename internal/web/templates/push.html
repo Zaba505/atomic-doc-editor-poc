@@ -10,9 +10,6 @@
 {{- with .Unrecorded}}
 <p class="warning">{{.}}</p>
 {{- end}}
-{{- if .NoIdentity}}
-{{template "no-identity"}}
-{{- end}}
 {{- if .NoOrigin}}
 <p class="no-origin" role="note">This working copy has no remote named origin; the editor pushes only to origin.</p>
 {{- end}}
@@ -45,9 +42,6 @@
 <li><span class="path">{{.Path}}</span>{{with .Code}} <span class="code">{{.}}</span>{{end}}</li>
 {{- end}}
 </ul>
-{{- end}}
-{{- if .NoIdentity}}
-{{template "no-identity"}}
 {{- end}}
 {{- with .Atomic}}
 {{template "atomic-error" .}}

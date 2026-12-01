@@ -203,13 +203,15 @@ Three more variables matter:
 
 ## Identity
 
-One effective identity signs your records and authenticates your pushes. It is
-`DOCEDIT_IDENTITY` when that is set, and otherwise your default identity
-(`atomic identity whoami`). The editor passes it to atomic for both, so the
-identity that signs a change is the one that pushes it.
+The editor doesn't choose an identity or name one to atomic: records are
+signed, and pushes authenticated, by atomic's own identity. On the way to the
+sidecar ([docs/sidecar.md](docs/sidecar.md) §4.6) that is your default identity;
+the sidecar will sign with its own, which `ATOMICD_IDENTITY` picks, and which
+must be registered with atomic.storage. The page names the authors of the last
+change you recorded in this run, or "the sidecar's identity" before the first.
 
-If `DOCEDIT_IDENTITY` names an identity that doesn't exist, startup stops with
-exit 78. Run `atomic identity list` to see the identities you have.
+Startup still checks `DOCEDIT_IDENTITY` until the editor runs on the sidecar:
+if it names an identity that doesn't exist, startup stops with exit 78.
 
 ## Using it
 

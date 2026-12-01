@@ -6,7 +6,6 @@
 <p class="warning">unselected added files will be un-staged</p>
 {{- end}}
 {{- template "changes-problem" .}}
-{{- if .Form}}
 <form class="record-form" hx-post="{{.URL}}" hx-target="#changes" hx-swap="outerHTML" hx-disabled-elt="find button">
 {{template "changes-entries" .Entries}}
 <input type="hidden" name="view" value="{{.FormView}}">
@@ -15,12 +14,6 @@
 <button type="submit" class="record">Record</button>
 </div>
 </form>
-{{- else}}
-{{template "changes-entries" .Entries}}
-{{- if not (and .Problem .Problem.NoIdentity)}}
-{{template "no-identity"}}
-{{- end}}
-{{- end}}
 {{- else}}
 <p class="hint">No unrecorded changes on view "{{.View}}"</p>
 {{- template "changes-problem" .}}
@@ -54,14 +47,11 @@
 {{- end}}
 </ul>
 {{- end}}
-{{- if .NoIdentity}}
-{{template "no-identity"}}
-{{- end}}
 </div>
 {{- end}}
 {{- end}}
 
 {{define "recorded" -}}
 {{with .Changes}}{{template "changes" .}}{{end}}
-<div id="flash" hx-swap-oob="true" aria-live="polite"><p class="flash flash-ok" role="status">Recorded {{.Hash}} “{{.Message}}” on view {{.View}} ({{.Files}}) as {{.Identity}}</p></div>
+<div id="flash" hx-swap-oob="true" aria-live="polite"><p class="flash flash-ok" role="status">Recorded {{.Hash}} “{{.Message}}” on view {{.View}} ({{.Files}}) as {{.Authors}}</p></div>
 {{- end}}

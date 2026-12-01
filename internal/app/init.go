@@ -170,7 +170,6 @@ func initService(ctx context.Context, s *humus.Setup, h Host, out io.Writer) (hu
 		Files:          files,
 		Now:            h.Now,
 		Lifetime:       lifetime,
-		Identity:       settings.Identity,
 		LockWait:       lockWait,
 		CLITimeout:     settings.CLITimeout,
 		PushTimeout:    settings.PushTimeout,

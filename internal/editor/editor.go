@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -27,8 +28,6 @@ import (
 type Repo interface {
 	Status(ctx context.Context) (repo.Status, error)
 	Views(ctx context.Context) (repo.ViewList, error)
-	Whoami(ctx context.Context) (repo.Identity, error)
-	IdentityByName(ctx context.Context, name string) (repo.Identity, error)
 	Tracked(ctx context.Context, path string) (bool, error)
 	Record(ctx context.Context, req repo.RecordRequest) (repo.Change, error)
 	SwitchView(ctx context.Context, name string) error
@@ -48,13 +47,16 @@ type Files interface {
 var _ Files = (*workspace.Workspace)(nil)
 
 // Config is everything a [Service] is built from. Every field is required
-// except Identity and Cloned.
+// except Cloned.
+//
+// It names no identity: the sidecar owns the one that signs records and
+// pushes, and the editor never chooses or asks for it (sidecar design SD4,
+// §4.6).
 type Config struct {
 	Repo     Repo
 	Files    Files
 	Now      func() time.Time
 	Lifetime context.Context // done at shutdown; mutations derive from it (D13)
-	Identity string          // optional DOCEDIT_IDENTITY (D6)
 	Cloned   *repo.ViewList  // optional: the views right after a clone in this run (D20)
 
 	LockWait, CLITimeout, PushTimeout, RequestTimeout time.Duration
@@ -108,6 +110,10 @@ type Service struct {
 
 	// push is P(V) for every view, in memory (D20).
 	push *pushStore
+
+	// authors are the authors of the last change recorded in this run, or
+	// nil before the first record (sidecar design §4.6). Guarded by mu.
+	authors []repo.Author
 }
 
 // New returns a Service built from c. It reports every missing required field
@@ -159,6 +165,22 @@ func (s *Service) acquire(ctx context.Context, op string) (release func(), err e
 	s.holder = op
 	s.mu.Unlock()
 	return release, nil
+}
+
+// lastAuthors returns a copy of the authors of the last change recorded in
+// this run, or nil before the first record.
+func (s *Service) lastAuthors() []repo.Author {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.authors)
+}
+
+// remember keeps authors as the last recorded change's authors.
+func (s *Service) remember(authors []repo.Author) {
+	authors = slices.Clone(authors)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.authors = authors
 }
 
 // holding returns the operation that holds, or last held, the semaphore.

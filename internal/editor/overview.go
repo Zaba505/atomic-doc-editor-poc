@@ -2,7 +2,6 @@ package editor
 
 import (
 	"context"
-	"errors"
 	"slices"
 	"strconv"
 	"strings"
@@ -160,42 +159,16 @@ func (s *Service) views(base context.Context) (repo.ViewList, error) {
 	return list, nil
 }
 
-// effectiveIdentity resolves D6's one identity under
-// context.WithTimeout(base, CLITimeout): Config.Identity by name when it is
-// set, and atomic's default identity otherwise, never both. No identity, an
-// error matching repo.ErrIdentityNotFound or repo.ErrNoIdentity, is nil with
-// no error (D7). A Locked error is a Locked *Refusal, and any other error is
-// a failure.
-func (s *Service) effectiveIdentity(base context.Context) (*repo.Identity, error) {
-	ctx, cancel := context.WithTimeout(base, s.cfg.CLITimeout)
-	defer cancel()
-	var (
-		id  repo.Identity
-		err error
-	)
-	if s.cfg.Identity != "" {
-		id, err = s.cfg.Repo.IdentityByName(ctx, s.cfg.Identity)
-	} else {
-		id, err = s.cfg.Repo.Whoami(ctx)
-	}
-	switch {
-	case errors.Is(err, repo.ErrIdentityNotFound), errors.Is(err, repo.ErrNoIdentity):
-		return nil, nil
-	case err != nil:
-		return nil, repoError("identity", err)
-	}
-	return &id, nil
-}
-
 // Overview is the top of the page: the current view and where it sits, the
-// views to choose from with their push state, and who signs and pushes.
+// views to choose from with their push state, and who signed the last
+// change recorded in this run.
 type Overview struct {
-	Current      string         // status.View
-	Views        []ViewInfo     // the visible views, in Views() order
-	Chain        []ViewInfo     // chain(list, Current), root first; empty when Current isn't listed
-	Identity     *repo.Identity // nil when no effective identity resolves
-	NeedsReindex bool           // status.NeedsReindex
-	AllViews     bool           // the argument
+	Current      string        // status.View
+	Views        []ViewInfo    // the visible views, in Views() order
+	Chain        []ViewInfo    // chain(list, Current), root first; empty when Current isn't listed
+	Authors      []repo.Author // the last recorded change's authors, or nil before the first record (sidecar design §4.6)
+	NeedsReindex bool          // status.NeedsReindex
+	AllViews     bool          // the argument
 }
 
 // ViewInfo is one view in an [Overview].
@@ -231,9 +204,9 @@ func (s *Service) viewInfo(v repo.View, current string) ViewInfo {
 }
 
 // Overview returns the current view, its chain of parents, the views and
-// their push state, and the effective identity. Unless allViews is set, it
-// leaves out stashes and the clone's scaffold park, but never the current
-// view. It only reads.
+// their push state, and the authors of the last change recorded in this run.
+// Unless allViews is set, it leaves out stashes and the clone's scaffold park,
+// but never the current view. It only reads.
 func (s *Service) Overview(ctx context.Context, allViews bool) (Overview, error) {
 	release, err := s.acquire(ctx, "overview")
 	if err != nil {
@@ -249,14 +222,10 @@ func (s *Service) Overview(ctx context.Context, allViews bool) (Overview, error)
 	if err != nil {
 		return Overview{}, err
 	}
-	id, err := s.effectiveIdentity(ctx)
-	if err != nil {
-		return Overview{}, err
-	}
 
 	o := Overview{
 		Current:      st.View,
-		Identity:     id,
+		Authors:      s.lastAuthors(),
 		NeedsReindex: st.NeedsReindex,
 		AllViews:     allViews,
 	}

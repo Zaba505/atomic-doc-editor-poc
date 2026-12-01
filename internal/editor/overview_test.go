@@ -270,162 +270,153 @@ func TestOverviewViews(t *testing.T) {
 	})
 }
 
-// identityMethods returns the two Service methods that report the effective
-// identity.
-func identityMethods() map[string]func(s *editor.Service) (*repo.Identity, error) {
-	return map[string]func(s *editor.Service) (*repo.Identity, error){
-		"Overview": func(s *editor.Service) (*repo.Identity, error) {
-			o, err := s.Overview(context.Background(), false)
-			return o.Identity, err
+// authorsMethods returns the four Service methods that report the authors of
+// the last change recorded in this run, each against a service on feature
+// with origin configured.
+func authorsMethods() map[string]func(t *testing.T, s *editor.Service) []repo.Author {
+	return map[string]func(t *testing.T, s *editor.Service) []repo.Author{
+		"Overview": func(t *testing.T, s *editor.Service) []repo.Author {
+			o, err := s.Overview(t.Context(), false)
+			require.NoError(t, err)
+			return o.Authors
 		},
-		"Changes": func(s *editor.Service) (*repo.Identity, error) {
-			c, err := s.Changes(context.Background())
-			return c.Identity, err
+		"Changes": func(t *testing.T, s *editor.Service) []repo.Author {
+			c, err := s.Changes(t.Context())
+			require.NoError(t, err)
+			return c.Authors
+		},
+		"PushPlan": func(t *testing.T, s *editor.Service) []repo.Author {
+			plan, err := s.PushPlan(t.Context())
+			require.NoError(t, err)
+			return plan.Authors
+		},
+		"Push": func(t *testing.T, s *editor.Service) []repo.Author {
+			pushed, err := s.Push(t.Context(), editor.PushRequest{View: "feature"})
+			require.NoError(t, err)
+			return pushed.Authors
 		},
 	}
 }
 
-// identityOps returns the identity calls among r's calls.
-func identityOps(r *fakeRepo) []call {
-	var out []call
-	for _, c := range r.Calls() {
-		if c.Op == "Whoami" || c.Op == "IdentityByName" {
-			out = append(out, c)
-		}
-	}
-	return out
+// authorsService is a service on feature, with a.md modified on disk, and
+// origin configured, whose Record answers onRecord.
+func authorsService(t *testing.T, onRecord func(context.Context, repo.RecordRequest) (repo.Change, error)) *editor.Service {
+	t.Helper()
+	r := pushRepo(t, entry("a.md", "modified", "M"))
+	r.onRecord = onRecord
+	return newService(t, config(r, onDisk(t, map[string]string{"a.md": "text\n"})))
 }
 
-func TestEffectiveIdentity(t *testing.T) {
+// recordA records a.md on feature through s.
+func recordA(t *testing.T, s *editor.Service) (editor.Recorded, error) {
+	t.Helper()
+	return s.Record(t.Context(), editor.RecordRequest{View: "feature", Message: "m", Paths: paths(t, "a.md")})
+}
+
+// TestLastAuthors is sidecar design §4.6: the editor never sees an identity,
+// so it names the authors of the last change it recorded in this run, and
+// nothing before the first record.
+func TestLastAuthors(t *testing.T) {
 	t.Parallel()
-	alice := repo.Identity{Name: "alice", Email: "alice@example.com", ID: "A1"}
-	bob := repo.Identity{Name: "bob", Email: "bob@example.com", ID: "B1"}
+	bob := repo.Author{Name: "bob", Email: "bob@example.com"}
 
-	newRepo := func() *fakeRepo {
-		return &fakeRepo{
-			statuses: []statusResult{{st: status("dev")}},
-			views:    viewList("dev", view("dev", "", "", 1)),
-			whoami:   bob,
-			byName:   alice,
-		}
-	}
-
-	for method, run := range identityMethods() {
-		t.Run(method+" with Config.Identity", func(t *testing.T) {
+	for method, read := range authorsMethods() {
+		t.Run(method+" reports nothing before the first record", func(t *testing.T) {
 			t.Parallel()
-			r := newRepo()
-			c := config(r, &fakeFiles{})
-			c.Identity = "alice"
-
-			id, err := run(newService(t, c))
-
-			require.NoError(t, err)
-			require.Equal(t, &alice, id)
-			calls := identityOps(r)
-			require.Len(t, calls, 1)
-			require.Equal(t, "IdentityByName", calls[0].Op)
-			require.Equal(t, "alice", calls[0].Arg)
+			s := authorsService(t, hashed("H"))
+			require.Nil(t, read(t, s))
 		})
 
-		t.Run(method+" with Config.Identity not found", func(t *testing.T) {
+		t.Run(method+" reports the recorded change's author", func(t *testing.T) {
 			t.Parallel()
-			r := newRepo()
-			r.byNameErr = errors.Join(errors.New("atomic: exit 128"), repo.ErrIdentityNotFound)
-			c := config(r, &fakeFiles{})
-			c.Identity = "alice"
-
-			id, err := run(newService(t, c))
-
+			s := authorsService(t, hashed("H"))
+			rec, err := recordA(t, s)
 			require.NoError(t, err)
-			require.Nil(t, id)
-			calls := identityOps(r)
-			require.Len(t, calls, 1, "no fallback to Whoami")
-			require.Equal(t, "IdentityByName", calls[0].Op)
+			require.Equal(t, []repo.Author{alice}, rec.Authors)
+			require.Equal(t, []repo.Author{alice}, read(t, s))
 		})
 
-		t.Run(method+" without Config.Identity", func(t *testing.T) {
+		t.Run(method+" reports every author of a change with two", func(t *testing.T) {
 			t.Parallel()
-			r := newRepo()
-
-			id, err := run(newService(t, config(r, &fakeFiles{})))
-
+			s := authorsService(t, func(_ context.Context, req repo.RecordRequest) (repo.Change, error) {
+				return repo.Change{Hash: "H", Message: req.Message, Authors: []repo.Author{alice, bob}}, nil
+			})
+			rec, err := recordA(t, s)
 			require.NoError(t, err)
-			require.Equal(t, &bob, id)
-			calls := identityOps(r)
-			require.Len(t, calls, 1)
-			require.Equal(t, "Whoami", calls[0].Op)
+			require.Equal(t, []repo.Author{alice, bob}, rec.Authors)
+			require.Equal(t, []repo.Author{alice, bob}, read(t, s))
 		})
 
-		t.Run(method+" without any identity", func(t *testing.T) {
+		t.Run(method+" reports the latest record's authors", func(t *testing.T) {
 			t.Parallel()
-			r := newRepo()
-			r.whoamiErr = repo.ErrNoIdentity
-
-			id, err := run(newService(t, config(r, &fakeFiles{})))
-
-			require.NoError(t, err)
-			require.Nil(t, id)
-		})
-
-		t.Run(method+" any other error fails", func(t *testing.T) {
-			t.Parallel()
-			boom := errors.New("boom")
-			for _, named := range []bool{false, true} {
-				r := newRepo()
-				c := config(r, &fakeFiles{})
-				if named {
-					c.Identity = "alice"
-					r.byNameErr = boom
-				} else {
-					r.whoamiErr = boom
+			n := 0
+			s := authorsService(t, func(_ context.Context, req repo.RecordRequest) (repo.Change, error) {
+				n++
+				if n == 1 {
+					return repo.Change{Hash: "H1", Authors: []repo.Author{alice}}, nil
 				}
-
-				_, err := run(newService(t, c))
-
-				require.ErrorIs(t, err, boom)
-				var ref *editor.Refusal
-				require.False(t, errors.As(err, &ref))
-			}
+				return repo.Change{Hash: "H2", Authors: []repo.Author{bob}}, nil
+			})
+			_, err := recordA(t, s)
+			require.NoError(t, err)
+			_, err = recordA(t, s)
+			require.NoError(t, err)
+			require.Equal(t, []repo.Author{bob}, read(t, s))
 		})
 
-		t.Run(method+" Locked is a Locked refusal", func(t *testing.T) {
+		t.Run(method+" is unchanged by a failed record", func(t *testing.T) {
 			t.Parallel()
-			for _, named := range []bool{false, true} {
-				r := newRepo()
-				c := config(r, &fakeFiles{})
-				atomicErr := &repo.Error{Op: "identity", Kind: repo.Locked, Exit: 3}
-				if named {
-					c.Identity = "alice"
-					r.byNameErr = atomicErr
-				} else {
-					r.whoamiErr = atomicErr
+			fail := false
+			s := authorsService(t, func(_ context.Context, req repo.RecordRequest) (repo.Change, error) {
+				if fail {
+					return repo.Change{Hash: "H2", Authors: []repo.Author{bob}}, &repo.Error{Op: "record", Kind: repo.Internal, Exit: 1}
 				}
+				return repo.Change{Hash: "H1", Authors: []repo.Author{alice}}, nil
+			})
+			_, err := recordA(t, s)
+			require.NoError(t, err)
 
-				_, err := run(newService(t, c))
+			fail = true
+			_, err = recordA(t, s)
+			require.Error(t, err)
+			require.Equal(t, []repo.Author{alice}, read(t, s))
+		})
 
-				ref := asRefusal(t, err)
-				require.Equal(t, editor.Locked, ref.Reason)
-				require.Same(t, atomicErr, ref.Atomic)
-			}
+		t.Run(method+" before the first record is unchanged by a failed record", func(t *testing.T) {
+			t.Parallel()
+			s := authorsService(t, func(context.Context, repo.RecordRequest) (repo.Change, error) {
+				return repo.Change{}, &repo.Error{Op: "record", Kind: repo.NothingToRecord, Exit: 1}
+			})
+			_, err := recordA(t, s)
+			require.Error(t, err)
+			require.Nil(t, read(t, s))
 		})
 	}
 
-	t.Run("both methods report the same identity", func(t *testing.T) {
+	t.Run("a refused record changes nothing remembered", func(t *testing.T) {
 		t.Parallel()
-		for _, named := range []bool{false, true} {
-			r := newRepo()
-			c := config(r, &fakeFiles{})
-			if named {
-				c.Identity = "alice"
-			}
-			s := newService(t, c)
-			fromOverview, err := identityMethods()["Overview"](s)
-			require.NoError(t, err)
-			fromChanges, err := identityMethods()["Changes"](s)
-			require.NoError(t, err)
-			require.NotNil(t, fromOverview)
-			require.Equal(t, fromOverview, fromChanges)
-		}
+		s := authorsService(t, hashed("H"))
+		_, err := recordA(t, s)
+		require.NoError(t, err)
+		_, err = s.Record(t.Context(), editor.RecordRequest{View: "dev", Message: "m", Paths: paths(t, "a.md")})
+		require.Equal(t, editor.ViewChanged, asRefusal(t, err).Reason)
+		plan, err := s.PushPlan(t.Context())
+		require.NoError(t, err)
+		require.Equal(t, []repo.Author{alice}, plan.Authors)
+	})
+
+	t.Run("what a caller gets back can't change what is remembered", func(t *testing.T) {
+		t.Parallel()
+		s := authorsService(t, hashed("H"))
+		rec, err := recordA(t, s)
+		require.NoError(t, err)
+		rec.Authors[0].Name = "mallory"
+		plan, err := s.PushPlan(t.Context())
+		require.NoError(t, err)
+		plan.Authors[0].Name = "mallory"
+		c, err := s.Changes(t.Context())
+		require.NoError(t, err)
+		require.Equal(t, []repo.Author{alice}, c.Authors)
 	})
 }
 
@@ -440,7 +431,7 @@ func TestOverviewContext(t *testing.T) {
 		_, err := s.Overview(t.Context(), false)
 		require.NoError(t, err)
 
-		require.Equal(t, []string{"Status", "Views", "Whoami"}, r.Ops())
+		require.Equal(t, []string{"Status", "Views"}, r.Ops())
 		for _, call := range r.Calls() {
 			require.True(t, call.HasDeadline, call.Op)
 			require.Equal(t, start.Add(c.CLITimeout), call.Deadline, call.Op)

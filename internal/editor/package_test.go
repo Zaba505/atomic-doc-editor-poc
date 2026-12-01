@@ -110,7 +110,7 @@ func methods[T any]() []string {
 
 func TestInterfaces(t *testing.T) {
 	t.Parallel()
-	require.Equal(t, []string{"CreateView", "IdentityByName", "Push", "Record", "Remotes", "Status", "SwitchView", "Tracked", "Views", "Whoami"}, methods[editor.Repo]())
+	require.Equal(t, []string{"CreateView", "Push", "Record", "Remotes", "Status", "SwitchView", "Tracked", "Views"}, methods[editor.Repo]())
 	require.Equal(t, []string{"List", "Read", "Stat", "Write"}, methods[editor.Files]())
 }
 
@@ -148,5 +148,5 @@ func TestConfigFields(t *testing.T) {
 	for i := range typ.NumField() {
 		fields = append(fields, typ.Field(i).Name)
 	}
-	require.Equal(t, []string{"Repo", "Files", "Now", "Lifetime", "Identity", "Cloned", "LockWait", "CLITimeout", "PushTimeout", "RequestTimeout"}, fields)
+	require.Equal(t, []string{"Repo", "Files", "Now", "Lifetime", "Cloned", "LockWait", "CLITimeout", "PushTimeout", "RequestTimeout"}, fields)
 }
