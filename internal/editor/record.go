@@ -90,8 +90,8 @@ func redact(op, stage string, err error) error {
 // [Service.Overview] to report (sidecar design §4.6). Nothing else changes
 // what is remembered.
 //
-// Its reads run under ctx with CLITimeout. The record itself runs under the
-// service's lifetime with CLITimeout, so that closing the tab never stops
+// Its reads run under ctx with RPCTimeout. The record itself runs under the
+// service's lifetime with RPCTimeout, so that closing the tab never stops
 // atomic halfway (D13).
 func (s *Service) Record(ctx context.Context, req RecordRequest) (Recorded, error) {
 	release, err := s.acquire(ctx, "record")
@@ -128,9 +128,9 @@ func (s *Service) Record(ctx context.Context, req RecordRequest) (Recorded, erro
 	return Recorded{Hash: change.Hash, Message: req.Message, View: st.View, Authors: slices.Clone(change.Authors), Paths: paths}, nil
 }
 
-// record runs Repo.Record under context.WithTimeout(Lifetime, CLITimeout).
+// record runs Repo.Record under context.WithTimeout(Lifetime, RPCTimeout).
 func (s *Service) record(req repo.RecordRequest) (repo.Change, error) {
-	ctx, cancel := context.WithTimeout(s.cfg.Lifetime, s.cfg.CLITimeout)
+	ctx, cancel := context.WithTimeout(s.cfg.Lifetime, s.cfg.RPCTimeout)
 	defer cancel()
 	return s.cfg.Repo.Record(ctx, req)
 }

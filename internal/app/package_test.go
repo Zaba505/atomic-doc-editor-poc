@@ -67,8 +67,8 @@ func exprString(t *testing.T, e ast.Expr) string {
 }
 
 // TestOnlyOSGoNamesTheOS checks that outside os.go no file names the OS
-// edge: crypto/rand, time.Now, os.OpenRoot, host.IPNetwork{},
-// host.OSFilesystem{} or an atomiccli.OSRunner value, and that no file at
+// edge: crypto/rand, time.Now, os.OpenRoot, net.Dialer, host.IPNetwork{} or
+// host.OSFilesystem{}, and that no file at
 // all reaches the process, the clock, the network or the real filesystem
 // directly. It covers this package only: the rest of the module is held to
 // the same rule by its own package tests and by review.
@@ -76,7 +76,7 @@ func TestOnlyOSGoNamesTheOS(t *testing.T) {
 	t.Parallel()
 	osFile := map[string]bool{
 		"time.Now": true, "os.OpenRoot": true,
-		"host.IPNetwork": true, "host.OSFilesystem": true, "atomiccli.OSRunner": true,
+		"host.IPNetwork": true, "host.OSFilesystem": true, "net.Dialer": true,
 	}
 	never := map[string]bool{
 		"os.Getenv": true, "os.LookupEnv": true, "os.Environ": true, "os.Getwd": true,
@@ -124,9 +124,8 @@ func TestOnlyOSGoNamesTheOS(t *testing.T) {
 }
 
 // TestPackageShape checks that the package has no init function, that its
-// only package-level vars are compile-time interface checks and the
-// DOCEDIT_VIEW pattern, and that Host's humus.IPNetwork is its only embedded
-// field.
+// only package-level vars are compile-time interface checks, and that Host's
+// humus.IPNetwork is its only embedded field.
 func TestPackageShape(t *testing.T) {
 	t.Parallel()
 	checks := map[string]bool{}
@@ -152,7 +151,6 @@ func TestPackageShape(t *testing.T) {
 						switch id.Name {
 						case "_":
 							checks["var _ "+exprString(t, spec.Type)+" = "+exprString(t, spec.Values[i])] = true
-						case "viewName":
 						default:
 							require.Fail(t, "unexpected package-level var", "%s: %s", sf.name, id.Name)
 						}
@@ -172,10 +170,12 @@ func TestPackageShape(t *testing.T) {
 		}
 	}
 	require.Equal(t, map[string]bool{
-		"var _ humus.Network = Host{}":             true,
-		"var _ httpserver.Network = Host{}":        true,
-		"var _ Files = host.OSFilesystem{}":        true,
-		"var _ bootstrap.Atomic = atomicAdapter{}": true,
+		"var _ humus.Network = Host{}":                     true,
+		"var _ httpserver.Network = Host{}":                true,
+		"var _ Files = host.OSFilesystem{}":                true,
+		"var _ atomicrpc.Dialer = OSSockets{}":             true,
+		"var _ bootstrap.Sidecar = (*sidecarAdapter)(nil)": true,
+		"var _ editor.Repo = (*atomicrpc.Repo)(nil)":       true,
 	}, checks)
 	require.Equal(t, []string{"Host.humus.IPNetwork"}, embeds)
 }

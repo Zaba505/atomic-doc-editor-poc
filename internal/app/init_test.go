@@ -1,13 +1,15 @@
 package app_test
 
 import (
-	"io/fs"
+	"context"
 	"maps"
 	"math/rand/v2"
+	"net"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"testing/synctest"
@@ -19,10 +21,10 @@ import (
 	"github.com/z5labs/humus"
 	"github.com/z5labs/humus/http/httpserver/httpservertest"
 	"github.com/z5labs/humus/humustest"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/Zaba505/atomic-doc-editor-poc/internal/app"
-	"github.com/Zaba505/atomic-doc-editor-poc/internal/atomiccli"
-	"github.com/Zaba505/atomic-doc-editor-poc/internal/atomiccli/atomicclitest"
+	"github.com/Zaba505/atomic-doc-editor-poc/internal/atomicpb"
 	"github.com/Zaba505/atomic-doc-editor-poc/internal/web"
 )
 
@@ -34,6 +36,10 @@ const (
 
 	// serviceAddr is the default DOCEDIT_ADDR the app listens on.
 	serviceAddr = "127.0.0.1:8443"
+
+	// readme is README.md in the working copy when the app starts, as it was
+	// last recorded.
+	readme = "# p\n"
 )
 
 // serviceSeed seeds the Host's random source, so the session token is
@@ -42,13 +48,16 @@ func serviceSeed() [32]byte { return [32]byte{'a', 't', 'o', 'm', 'i', 'c'} }
 
 // serviceRun is one start of the whole app inside a synctest bubble.
 type serviceRun struct {
-	th     *humustest.Host
-	script *atomicclitest.Script
-	env    map[string]string
-	start  time.Time
-	addr   string // DOCEDIT_ADDR, or its default
-	proc   *bedrocktest.Process
-	status <-chan bedrock.ExitStatus
+	th       *humustest.Host
+	sidecar  *fakeSidecar
+	dialer   *bufDialer
+	conns    *connTracker
+	env      map[string]string
+	start    time.Time
+	addr     string // DOCEDIT_ADDR, or its default
+	linkAddr string // the host:port the link names
+	proc     *bedrocktest.Process
+	status   <-chan bedrock.ExitStatus
 }
 
 // serviceOptions change what startService starts.
@@ -59,39 +68,45 @@ type serviceOptions struct {
 	// before runs once the Host exists and before the app starts, to lay
 	// out files or take a port.
 	before func(th *humustest.Host)
-	// steps is every atomic call the run expects, in order.
-	steps func(th *humustest.Host) []atomicclitest.Step
+	// sidecar changes the fake sidecar before it starts.
+	sidecar func(th *humustest.Host, f *fakeSidecar)
 	// host changes the app.Host before the app starts.
 	host func(h *app.Host)
 }
 
-// startService builds the Host and the scripted atomic inside the calling
-// synctest bubble, and starts the app on them with the options main uses.
-// It is the whole-service helper the serving tests reuse.
+// startService builds the Host, the working copy and a fake sidecar served
+// over bufconn inside the calling synctest bubble, and starts the app on
+// them with the options main uses. It is the whole-service helper the
+// serving tests reuse.
 func startService(t *testing.T, o serviceOptions) *serviceRun {
 	t.Helper()
 	start := time.Now() // the bubble's clock
 	th := humustest.NewHost(t)
 
 	files := th.Filesystem()
-	require.NoError(t, files.MkdirAll(th.Path("bin"), 0o755))
-	require.NoError(t, files.WriteFile(th.Path("bin/atomic"), []byte("#!/bin/sh\n"), 0o755))
-	require.NoError(t, files.MkdirAll(th.Path("home"), 0o755))
+	require.NoError(t, files.MkdirAll(th.Path("work"), 0o755))
+	require.NoError(t, files.WriteFile(th.Path("work/README.md"), []byte(readme), 0o644))
 	if o.before != nil {
 		o.before(th)
 	}
 
-	var steps []atomicclitest.Step
-	if o.steps != nil {
-		steps = o.steps(th)
+	sidecar := &fakeSidecar{
+		root:           th.Path("work"),
+		readme:         func() ([]byte, error) { return files.ReadFile(th.Path("work/README.md")) },
+		implementation: "0.22.1",
+		recorded:       []byte(readme),
 	}
-	script := atomicclitest.New(steps...)
+	if o.sidecar != nil {
+		o.sidecar(th, sidecar)
+	}
+	dialer := sidecar.serve(t)
+	conns := &connTracker{dialer: dialer}
 
 	host := app.Host{
 		IPNetwork: th,
 		Files:     th.Filesystem(),
 		Roots:     app.OSRoots{},
-		Programs:  script,
+		Sockets:   conns,
 		Random:    rand.NewChaCha8(serviceSeed()),
 		Now:       func() time.Time { return start },
 	}
@@ -100,11 +115,9 @@ func startService(t *testing.T, o serviceOptions) *serviceRun {
 	}
 
 	env := map[string]string{
-		"HOME":                  th.Path("home"),
-		"DOCEDIT_ATOMIC":        th.Path("bin/atomic"),
-		"DOCEDIT_PROJECT_URL":   serviceProject,
-		"DOCEDIT_WORKDIR":       th.Path("work"),
-		"ATOMIC_AGENT_IDENTITY": "injected",
+		"DOCEDIT_ATOMICD_SOCKET": serviceSocket,
+		"DOCEDIT_PROJECT_URL":    serviceProject,
+		"DOCEDIT_WORKDIR":        th.Path("work"),
 	}
 	maps.Copy(env, o.env)
 	for _, name := range o.unset {
@@ -115,12 +128,76 @@ func startService(t *testing.T, o serviceOptions) *serviceRun {
 	if a, ok := env["DOCEDIT_ADDR"]; ok {
 		addr = a
 	}
+	linkAddr := addr
+	if host, port, err := net.SplitHostPort(addr); err == nil && (host == "0.0.0.0" || host == "::") {
+		linkAddr = "127.0.0.1:" + port
+	}
 
 	proc, status := httpservertest.Start(t, host, app.Init,
 		humustest.WithApp(humus.WithDrain(nil)),
 		humustest.WithEnv(env),
 	)
-	return &serviceRun{th: th, script: script, env: env, start: start, addr: addr, proc: proc, status: status}
+	return &serviceRun{
+		th: th, sidecar: sidecar, dialer: dialer, conns: conns, env: env, start: start,
+		addr: addr, linkAddr: linkAddr, proc: proc, status: status,
+	}
+}
+
+// connTracker is the Host's Sockets: it dials through the bufconn dialer
+// and keeps every connection it made, so a test can see that each was
+// closed.
+type connTracker struct {
+	dialer *bufDialer
+
+	mu    sync.Mutex
+	conns []*trackedConn
+}
+
+func (c *connTracker) DialUnix(ctx context.Context, path string) (net.Conn, error) {
+	conn, err := c.dialer.DialUnix(ctx, path)
+	if err != nil {
+		return nil, err
+	}
+	tc := &trackedConn{Conn: conn}
+	c.mu.Lock()
+	c.conns = append(c.conns, tc)
+	c.mu.Unlock()
+	return tc, nil
+}
+
+// open is the number of connections made and not yet closed, and made the
+// number made.
+func (c *connTracker) counts() (made, open int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, tc := range c.conns {
+		if !tc.isClosed() {
+			open++
+		}
+	}
+	return len(c.conns), open
+}
+
+// trackedConn records whether it was closed. It embeds net.Conn
+// deliberately: it is that connection, with Close observed.
+type trackedConn struct {
+	net.Conn
+
+	mu     sync.Mutex
+	closed bool
+}
+
+func (c *trackedConn) Close() error {
+	c.mu.Lock()
+	c.closed = true
+	c.mu.Unlock()
+	return c.Conn.Close()
+}
+
+func (c *trackedConn) isClosed() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.closed
 }
 
 // exit waits for the app to exit on its own and returns its status.
@@ -163,10 +240,22 @@ func (r *serviceRun) stderrLines(t *testing.T) []string {
 	return lines
 }
 
-// done requires that every scripted atomic call was used, and no other.
-func (r *serviceRun) done(t *testing.T) {
+// requireSocket requires that every dial was of DOCEDIT_ATOMICD_SOCKET.
+func (r *serviceRun) requireSocket(t *testing.T) {
 	t.Helper()
-	require.NoError(t, r.script.Done())
+	for _, p := range r.dialer.Paths() {
+		require.Equal(t, serviceSocket, p)
+	}
+}
+
+// requireClosed requires that every connection to the sidecar the app made
+// has been closed, and that it made at least one.
+func (r *serviceRun) requireClosed(t *testing.T) {
+	t.Helper()
+	synctest.Wait()
+	made, open := r.conns.counts()
+	require.NotZero(t, made, "the app never connected to the sidecar")
+	require.Zero(t, open, "connections to the sidecar left open")
 }
 
 // serviceToken is the token the seeded random source gives first, as it
@@ -179,133 +268,6 @@ func serviceToken(t *testing.T) string {
 	return web.TokenText(token)
 }
 
-// The scripted atomic calls, with the output atomic 0.22.1 gives.
-
-func versionStep(out string) atomicclitest.Step {
-	return atomicclitest.Step{
-		Args:   []string{"--no-color", "--version"},
-		Result: atomiccli.Result{Stdout: []byte(out + "\n")},
-	}
-}
-
-func cloneStep(th *humustest.Host, do func(atomiccli.Cmd) error, res atomiccli.Result) atomicclitest.Step {
-	return atomicclitest.Step{
-		Args:   []string{"--no-color", "clone", "--view=dev", "--timeout=60", "--", serviceRemote, th.Path("work")},
-		Result: res,
-		Do:     do,
-	}
-}
-
-func statusStep(th *humustest.Host) atomicclitest.Step {
-	return atomicclitest.Step{
-		Args: []string{"--no-color", "status", "--json"},
-		Result: atomiccli.Result{Stdout: []byte(`{
-  "schema_version": 1,
-  "repository_root": "` + th.Path("work") + `",
-  "view": "dev",
-  "state": "G3IPDFV4YS3KGK23ROF6IDLP5FSMAF7KHURMIHUUVM4FZNJ4BYXQ",
-  "clean": true,
-  "needs_reindex": false,
-  "stale_index_count": 0,
-  "entries": []
-}
-`)},
-	}
-}
-
-func remotesStep() atomicclitest.Step {
-	return atomicclitest.Step{
-		Args:   []string{"--no-color", "remote", "--verbose"},
-		Result: atomiccli.Result{Stdout: []byte("origin\t" + serviceRemote + " (default)\n")},
-	}
-}
-
-func viewsStep(th *humustest.Host) atomicclitest.Step {
-	return atomicclitest.Step{
-		Args: []string{"--no-color", "view", "list", "--json"},
-		Result: atomiccli.Result{Stdout: []byte(`{
-  "schema_version": 1,
-  "source": "local",
-  "repository_root": "` + th.Path("work") + `",
-  "remote": null,
-  "current_view": "dev",
-  "views": [
-    {
-      "name": "dev",
-      "current": true,
-      "scope": "shared",
-      "parent": null,
-      "change_count": 2,
-      "own_change_count": 2,
-      "inherited_change_count": 0,
-      "state": "G3IPDFV4YS3KGK23ROF6IDLP5FSMAF7KHURMIHUUVM4FZNJ4BYXQ",
-      "set_id": null
-    }
-  ]
-}
-`)},
-	}
-}
-
-func whoamiStep() atomicclitest.Step {
-	return atomicclitest.Step{
-		Args: []string{"--no-color", "identity", "whoami", "--format=json"},
-		Result: atomiccli.Result{Stdout: []byte(`{
-  "email": "golden@example.invalid",
-  "id": "DXIO4VAR7L74F6VFMWEGW7PU5VVZTB5Y476CI4BYCHBDJJD7YV2A",
-  "name": "golden",
-  "public_key": "6YEVDXH2AF5PXLK6VGTNDNJSSR3V3V6OG62FUFSWUO3ANDPHOQ5Q",
-  "type": "user",
-  "usage": "personal"
-}
-`)},
-	}
-}
-
-func noWhoamiStep() atomicclitest.Step {
-	return atomicclitest.Step{
-		Args: []string{"--no-color", "identity", "whoami", "--format=json"},
-		Result: atomiccli.Result{
-			Stdout: []byte("\nCreate a new identity with: atomic identity new <name> --email <email>\nSet a default with: atomic identity default <name>\n"),
-			Stderr: []byte("⚠ No default identity set\n"),
-		},
-	}
-}
-
-// writeFile writes name, relative to the Host's directory, creating its
-// parent.
-func writeFile(th *humustest.Host, name, data string) error {
-	files := th.Filesystem()
-	if err := files.MkdirAll(filepath.Dir(th.Path(name)), 0o755); err != nil {
-		return err
-	}
-	return files.WriteFile(th.Path(name), []byte(data), 0o644)
-}
-
-// existingClone lays out a working copy that is already cloned.
-func existingClone(t *testing.T) func(th *humustest.Host) {
-	return func(th *humustest.Host) {
-		require.NoError(t, writeFile(th, "work/.atomic/atomic.redb", "db"))
-		require.NoError(t, writeFile(th, "work/README.md", "# p\n"))
-	}
-}
-
-// verifySteps are the calls that verify an existing clone and check the
-// default identity.
-func verifySteps(th *humustest.Host) []atomicclitest.Step {
-	return []atomicclitest.Step{statusStep(th), remotesStep(), viewsStep(th), whoamiStep()}
-}
-
-// cloneDo is a clone step's Do that leaves what a successful clone leaves.
-func cloneDo(th *humustest.Host) func(atomiccli.Cmd) error {
-	return func(atomiccli.Cmd) error {
-		if err := writeFile(th, "work/.atomic/atomic.redb", "db"); err != nil {
-			return err
-		}
-		return writeFile(th, "work/README.md", "# p\n")
-	}
-}
-
 var fingerprint = regexp.MustCompile(`^atomic-doc-editor: the certificate is self-signed and new each run, so your browser warns once; check that it shows SHA-256 ([0-9A-F]{2}:){31}[0-9A-F]{2}, then proceed$`)
 
 // requireStartupLines requires that stderr ends with exactly the two
@@ -315,155 +277,132 @@ func requireStartupLines(t *testing.T, r *serviceRun, view string) {
 	lines := r.stderrLines(t)
 	require.GreaterOrEqual(t, len(lines), 2)
 	token := serviceToken(t)
-	require.Equal(t, "atomic-doc-editor: open https://"+r.addr+"/?token="+token+"  (project "+serviceRemote+", view "+view+")", lines[len(lines)-2])
+	require.Equal(t, "atomic-doc-editor: open https://"+r.linkAddr+"/?token="+token+"  (project "+serviceRemote+", view "+view+")", lines[len(lines)-2])
 	require.Regexp(t, fingerprint, lines[len(lines)-1])
 	require.Equal(t, 1, strings.Count(r.proc.Stderr(), token), "the token appears outside the link")
+}
+
+// requireFailedStart requires that the app exited with code without
+// listening, and that one of its lines starts with prefix.
+func requireFailedStart(t *testing.T, r *serviceRun, code int, prefix string) {
+	t.Helper()
+	st := r.exit(t)
+	require.Equal(t, code, st.Code(), "exit cause: %v", st.Cause())
+	lines := r.stderrLines(t)
+	require.True(t, slices.ContainsFunc(lines, func(l string) bool {
+		return strings.HasPrefix(l, prefix)
+	}), "no line starts %q; stderr: %s", prefix, r.proc.Stderr())
+	require.NotContains(t, r.proc.Stderr(), "?token=")
+	require.NotContains(t, r.proc.Stderr(), serviceToken(t))
 }
 
 func TestInitSettingsErrors(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := startService(t, serviceOptions{
 			env:   map[string]string{"DOCEDIT_ADDR": "127.0.0.1:0"},
-			unset: []string{"DOCEDIT_PROJECT_URL"},
+			unset: []string{"DOCEDIT_PROJECT_URL", "DOCEDIT_ATOMICD_SOCKET"},
 		})
 		st := r.exit(t)
 		require.Equal(t, 78, st.Code(), "exit cause: %v", st.Cause())
 
 		lines := r.stderrLines(t)
-		require.True(t, slices.ContainsFunc(lines, func(l string) bool {
-			return strings.HasPrefix(l, "atomic-doc-editor: config DOCEDIT_PROJECT_URL:")
-		}), "stderr: %s", r.proc.Stderr())
-		require.True(t, slices.ContainsFunc(lines, func(l string) bool {
-			return strings.HasPrefix(l, "atomic-doc-editor: config DOCEDIT_ADDR:")
-		}), "stderr: %s", r.proc.Stderr())
+		for _, name := range []string{"DOCEDIT_PROJECT_URL", "DOCEDIT_ADDR", "DOCEDIT_ATOMICD_SOCKET"} {
+			require.True(t, slices.ContainsFunc(lines, func(l string) bool {
+				return strings.HasPrefix(l, "atomic-doc-editor: config "+name+":")
+			}), "no line names %s; stderr: %s", name, r.proc.Stderr())
+		}
 		for _, l := range lines {
 			require.True(t, strings.HasPrefix(l, "atomic-doc-editor: config "), "not a config line: %q", l)
 		}
-		require.Empty(t, r.script.Calls())
-		r.done(t)
+		require.Empty(t, r.sidecar.Calls())
+		require.Empty(t, r.dialer.Paths())
 	})
 }
 
 func TestInitHostError(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := startService(t, serviceOptions{
-			host: func(h *app.Host) { h.Random = nil },
+			host: func(h *app.Host) { h.Random, h.Sockets = nil, nil },
 		})
 		st := r.exit(t)
 		require.Equal(t, 1, st.Code(), "exit cause: %v", st.Cause())
-		require.Equal(t, []string{"atomic-doc-editor: app: host is missing Random"}, r.stderrLines(t))
-		require.Empty(t, r.script.Calls())
-		r.done(t)
+		require.Equal(t, []string{"atomic-doc-editor: app: host is missing Sockets, Random"}, r.stderrLines(t))
+		require.Empty(t, r.sidecar.Calls())
 	})
 }
 
-func TestInitClonesOnStartup(t *testing.T) {
+// TestInitStarts is a successful start: Init verifies the working copy
+// through the sidecar on DOCEDIT_ATOMICD_SOCKET, listens, prints the link,
+// and closes the connection when the service stops.
+func TestInitStarts(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		r := startService(t, serviceOptions{
-			steps: func(th *humustest.Host) []atomicclitest.Step {
-				return append([]atomicclitest.Step{
-					versionStep("atomic 0.22.1"),
-					cloneStep(th, cloneDo(th), atomiccli.Result{Stdout: []byte("Cloning...\n")}),
-				}, verifySteps(th)...)
-			},
-		})
+		r := startService(t, serviceOptions{})
 		r.listening(t)
 
-		calls := r.script.Calls()
-		require.Len(t, calls, 6)
-		clone := calls[1]
-		require.Equal(t, []string{"--no-color", "clone", "--view=dev", "--timeout=60", "--", serviceRemote, r.th.Path("work")}, clone.Args)
-		require.Equal(t, filepath.Dir(r.th.Path("work")), clone.Dir)
-		for _, c := range calls[2:] {
-			require.Equal(t, r.th.Path("work"), c.Dir, "%v", c.Args)
-		}
-
-		fi, err := r.th.Filesystem().Stat(r.th.Path("work/README.md"))
-		require.NoError(t, err)
-		require.True(t, fi.Mode().IsRegular())
+		require.Equal(t, startupMethods(), r.sidecar.Methods())
+		resolve := r.sidecar.Calls()[1].req.(*atomicpb.ResolveRepositoryRequest)
+		require.True(t, proto.Equal(&atomicpb.ResolveRepositoryRequest{Path: r.th.Path("work")}, resolve), "sent %v", resolve)
+		r.requireSocket(t)
 		requireStartupLines(t, r, "dev")
-		// The .git walk reaches above the Host's directory, which hosttest
-		// refuses, so bootstrap warns; its warning is a startup line.
-		lines := r.stderrLines(t)
-		require.Len(t, lines, 3)
-		require.Equal(t, "atomic-doc-editor: couldn't check above "+filepath.Dir(filepath.Dir(r.th.Path("work")))+" for .git", lines[0])
+		require.Len(t, r.stderrLines(t), 2, "a tested sidecar starts without a warning")
+
+		made, open := r.conns.counts()
+		require.NotZero(t, made)
+		require.Equal(t, made, open, "the connection is closed before the service stops")
 
 		r.stop(t)
-		r.done(t)
+		r.requireClosed(t)
 	})
 }
 
-func TestInitChildProcess(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		r := startService(t, serviceOptions{
-			before: existingClone(t),
-			steps: func(th *humustest.Host) []atomicclitest.Step {
-				return append([]atomicclitest.Step{versionStep("atomic 0.22.1")}, verifySteps(th)...)
-			},
+// TestInitVerifyConfigErrors is every exit-78 case of bootstrap.Verify,
+// through the whole app: each names its setting, and nothing listens.
+func TestInitVerifyConfigErrors(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		sidecar func(th *humustest.Host, f *fakeSidecar)
+		setting string
+	}{
+		{"not a working copy", func(th *humustest.Host, f *fakeSidecar) {
+			f.root = th.Path("elsewhere")
+		}, "DOCEDIT_WORKDIR"},
+		{"not the working copy's root", func(th *humustest.Host, f *fakeSidecar) {
+			f.resolveRoot = filepath.Dir(th.Path("work"))
+		}, "DOCEDIT_WORKDIR"},
+		{"origin is another project", func(_ *humustest.Host, f *fakeSidecar) {
+			f.origin = "https://tenant.atomic.storage/workspaces/w/projects/other/code"
+		}, "DOCEDIT_PROJECT_URL"},
+		{"origin isn't a project URL", func(_ *humustest.Host, f *fakeSidecar) {
+			f.origin = "https://example.com/elsewhere"
+		}, "DOCEDIT_PROJECT_URL"},
+		{"no remote named origin", func(_ *humustest.Host, f *fakeSidecar) {
+			f.remotes = []*atomicpb.RemoteInfo{{Name: "upstream", Url: serviceRemote, Default: true}}
+		}, "DOCEDIT_PROJECT_URL"},
+		{"no remotes at all", func(_ *humustest.Host, f *fakeSidecar) {
+			f.remotes = []*atomicpb.RemoteInfo{}
+		}, "DOCEDIT_PROJECT_URL"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r := startService(t, serviceOptions{sidecar: tc.sidecar})
+				requireFailedStart(t, r, 78, "atomic-doc-editor: config "+tc.setting+": ")
+				r.requireClosed(t)
+			})
 		})
-		r.listening(t)
-
-		calls := r.script.Calls()
-		require.NotEmpty(t, calls)
-		for _, c := range calls {
-			require.Equal(t, r.env["DOCEDIT_ATOMIC"], c.Path, "%v", c.Args)
-			require.Contains(t, c.Env, "HOME="+r.th.Path("home"), "%v", c.Args)
-			require.Contains(t, c.Env, "ATOMIC_NONINTERACTIVE=1", "%v", c.Args)
-			for _, kv := range c.Env {
-				require.False(t, strings.HasPrefix(kv, "ATOMIC_AGENT_IDENTITY="), "%v passes %s", c.Args, kv)
-			}
-		}
-		require.Equal(t, []string{"--no-color", "--version"}, calls[0].Args)
-		require.Equal(t, r.th.Path("home"), calls[0].Dir)
-
-		r.stop(t)
-		r.done(t)
-	})
+	}
 }
 
-func TestInitExistingClone(t *testing.T) {
+// TestInitUnreachableSidecar is a sidecar that doesn't answer: Init names
+// DOCEDIT_ATOMICD_SOCKET, says the sidecar isn't answering, and exits 1.
+func TestInitUnreachableSidecar(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := startService(t, serviceOptions{
-			before: existingClone(t),
-			steps: func(th *humustest.Host) []atomicclitest.Step {
-				return append([]atomicclitest.Step{versionStep("atomic 0.22.1")}, verifySteps(th)...)
-			},
+			host: func(h *app.Host) { h.Sockets = failingDialer{} },
 		})
-		r.listening(t)
-		for _, c := range r.script.Calls() {
-			require.NotEqual(t, "clone", c.Args[1], "an existing clone was cloned again")
-		}
-		requireStartupLines(t, r, "dev")
-		r.stop(t)
-		r.done(t)
-	})
-}
-
-func TestInitFailedClone(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		r := startService(t, serviceOptions{
-			steps: func(th *humustest.Host) []atomicclitest.Step {
-				return []atomicclitest.Step{
-					versionStep("atomic 0.22.1"),
-					cloneStep(th,
-						func(atomiccli.Cmd) error {
-							return th.Filesystem().MkdirAll(th.Path("work/.atomic"), 0o755)
-						},
-						atomiccli.Result{
-							ExitCode: 4,
-							Stderr:   []byte("✓ Repository initialized\n✗ Remote operation failed: Failed to connect: Failed to connect to remote: " + serviceRemote + "\n"),
-						}),
-				}
-			},
-		})
-		st := r.exit(t)
-		require.Equal(t, 1, st.Code(), "exit cause: %v", st.Cause())
-
-		_, err := r.th.Filesystem().Stat(r.th.Path("work"))
-		require.ErrorIs(t, err, fs.ErrNotExist)
-		require.NotContains(t, r.proc.Stderr(), "?token=")
-		require.NotEmpty(t, r.stderrLines(t))
-		r.done(t)
+		requireFailedStart(t, r, 1, "atomic-doc-editor: the sidecar isn't answering on DOCEDIT_ATOMICD_SOCKET ("+serviceSocket+"); check that atomicd is running: ")
+		require.Empty(t, r.sidecar.Calls())
 	})
 }
 
@@ -471,98 +410,70 @@ func TestInitPortTaken(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := startService(t, serviceOptions{
 			before: func(th *humustest.Host) {
-				existingClone(t)(th)
 				l, err := th.ListenTCP(t.Context(), "tcp", serviceAddr)
 				require.NoError(t, err)
 				t.Cleanup(func() { _ = l.Close() })
 			},
-			steps: func(th *humustest.Host) []atomicclitest.Step {
-				return append([]atomicclitest.Step{versionStep("atomic 0.22.1")}, verifySteps(th)...)
-			},
 		})
-		st := r.exit(t)
-		require.Equal(t, 1, st.Code(), "exit cause: %v", st.Cause())
-		require.NotContains(t, r.proc.Stderr(), "?token=")
-		require.NotContains(t, r.proc.Stderr(), serviceToken(t))
-		require.NotEmpty(t, r.stderrLines(t))
-		r.done(t)
+		requireFailedStart(t, r, 1, "atomic-doc-editor: couldn't listen on "+serviceAddr+": ")
+		r.requireClosed(t)
 	})
 }
 
-func TestInitUnknownIdentity(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		r := startService(t, serviceOptions{
-			env:    map[string]string{"DOCEDIT_IDENTITY": "alice"},
-			before: existingClone(t),
-			steps: func(th *humustest.Host) []atomicclitest.Step {
-				return []atomicclitest.Step{
-					versionStep("atomic 0.22.1"),
-					statusStep(th), remotesStep(), viewsStep(th),
-					{
-						Args: []string{"--no-color", "identity", "show", "--format=json", "--", "alice"},
-						Result: atomiccli.Result{
-							ExitCode: 3,
-							Stderr:   []byte("✗ Identity not found: 'alice'\n\nHint: Run 'atomic identity list' to see available identities, or 'atomic identity new <name>' to create one.\n"),
-						},
-					},
-				}
-			},
-		})
-		st := r.exit(t)
-		require.Equal(t, 78, st.Code(), "exit cause: %v", st.Cause())
-		lines := r.stderrLines(t)
-		require.True(t, slices.ContainsFunc(lines, func(l string) bool {
-			return strings.HasPrefix(l, "atomic-doc-editor: config DOCEDIT_IDENTITY:")
-		}), "stderr: %s", r.proc.Stderr())
-		require.NotContains(t, r.proc.Stderr(), "?token=")
-		require.Equal(t, []string{"atomic-doc-editor: config DOCEDIT_IDENTITY: atomic has no identity of that name; run `atomic identity list` to see the identities there are: repo: Atomic identity not found: repo: identity show: IdentityMissing (exit 3)"}, lines)
-		r.done(t)
-	})
-}
-
+// TestInitWarnings is Verify's version warning, printed as a startup line
+// before the link.
 func TestInitWarnings(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := startService(t, serviceOptions{
-			before: existingClone(t),
-			steps: func(th *humustest.Host) []atomicclitest.Step {
-				return []atomicclitest.Step{
-					versionStep("atomic 0.23.0"),
-					statusStep(th), remotesStep(), viewsStep(th),
-					noWhoamiStep(),
-				}
-			},
+			sidecar: func(_ *humustest.Host, f *fakeSidecar) { f.implementation = "0.23.0" },
 		})
 		r.listening(t)
 		requireStartupLines(t, r, "dev")
 
 		lines := r.stderrLines(t)
-		require.Len(t, lines, 4)
+		require.Len(t, lines, 3)
 		require.Equal(t, "atomic-doc-editor: atomic 0.23.0 is untested; this editor is tested with atomic 0.22.x", lines[0])
-		require.Equal(t, "atomic-doc-editor: No Atomic identity: recording and pushing are disabled. Create one with `atomic identity new <name> --email <email> --set-default` and register it with `atomic identity register https://atomic.storage`.", lines[1])
+		require.NotContains(t, r.proc.Stderr(), "identity")
 
 		r.stop(t)
-		r.done(t)
 	})
 }
 
 func TestInitLinkNamesTheConfiguredAddr(t *testing.T) {
 	t.Parallel()
-	for _, addr := range []string{"127.0.0.1:8443", "localhost:8443", "[::1]:8443"} {
-		t.Run(addr, func(t *testing.T) {
+	for _, tc := range []struct {
+		addr  string
+		allow string // DOCEDIT_ALLOW_UNSPECIFIED_ADDR, unset when ""
+	}{
+		{"127.0.0.1:8443", ""},
+		{"localhost:8443", ""},
+		{"[::1]:8443", ""},
+		{"127.0.0.1:8443", "true"},
+		{"0.0.0.0:8443", "true"},
+		{"[::]:8443", "true"},
+	} {
+		t.Run(tc.addr+" "+tc.allow, func(t *testing.T) {
 			t.Parallel()
 			synctest.Test(t, func(t *testing.T) {
-				r := startService(t, serviceOptions{
-					env:    map[string]string{"DOCEDIT_ADDR": addr},
-					before: existingClone(t),
-					steps: func(th *humustest.Host) []atomicclitest.Step {
-						return append([]atomicclitest.Step{versionStep("atomic 0.22.1")}, verifySteps(th)...)
-					},
-				})
+				env := map[string]string{"DOCEDIT_ADDR": tc.addr}
+				if tc.allow != "" {
+					env["DOCEDIT_ALLOW_UNSPECIFIED_ADDR"] = tc.allow
+				}
+				r := startService(t, serviceOptions{env: env})
 				r.listening(t)
 				requireStartupLines(t, r, "dev")
 				r.stop(t)
-				r.done(t)
 			})
 		})
 	}
+}
+
+// TestInitRefusesTheUnspecifiedAddr is 0.0.0.0 without
+// DOCEDIT_ALLOW_UNSPECIFIED_ADDR: a config error, as before.
+func TestInitRefusesTheUnspecifiedAddr(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := startService(t, serviceOptions{env: map[string]string{"DOCEDIT_ADDR": "0.0.0.0:8443"}})
+		requireFailedStart(t, r, 78, "atomic-doc-editor: config DOCEDIT_ADDR: ")
+		require.Empty(t, r.sidecar.Calls())
+	})
 }

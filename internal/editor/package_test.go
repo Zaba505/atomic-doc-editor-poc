@@ -57,7 +57,8 @@ func TestPackageBoundary(t *testing.T) {
 			if strings.Contains(first, ".") {
 				require.True(t, allowed[path], "%s imports %s", name, path)
 			}
-			require.NotContains(t, []string{"os", "os/exec", "net", "net/http", "math/rand", "math/rand/v2", "crypto/rand", "log", "log/slog"}, path, "%s imports %s", name, path)
+			require.NotContains(t, []string{"os", "net", "net/http", "math/rand", "math/rand/v2", "crypto/rand", "log", "log/slog"}, path, "%s imports %s", name, path)
+			require.False(t, strings.HasPrefix(path, "os/"), "%s imports %s", name, path)
 			if path == "time" {
 				timeName = "time"
 				if imp.Name != nil {
@@ -128,8 +129,8 @@ func TestViewMethods(t *testing.T) {
 	require.Equal(t, "func(context.Context, string, string) error", cr.Type.String())
 }
 
-// TestPushMethods checks that Push and Remotes match *repo.Repo's signatures
-// (§2.3).
+// TestPushMethods checks that Push and Remotes match *atomicrpc.Repo's
+// signatures (§2.3).
 func TestPushMethods(t *testing.T) {
 	t.Parallel()
 	typ := reflect.TypeFor[editor.Repo]()
@@ -148,5 +149,5 @@ func TestConfigFields(t *testing.T) {
 	for i := range typ.NumField() {
 		fields = append(fields, typ.Field(i).Name)
 	}
-	require.Equal(t, []string{"Repo", "Files", "Now", "Lifetime", "Cloned", "LockWait", "CLITimeout", "PushTimeout", "RequestTimeout"}, fields)
+	require.Equal(t, []string{"Repo", "Files", "Now", "Lifetime", "Cloned", "LockWait", "RPCTimeout", "PushTimeout", "RequestTimeout"}, fields)
 }

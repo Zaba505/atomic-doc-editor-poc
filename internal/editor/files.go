@@ -79,7 +79,7 @@ func stateOf(status string) FileState {
 }
 
 // fileState derives D(F) for p from st (§5.3). With no entry for p, it asks
-// Repo.Tracked under context.WithTimeout(base, CLITimeout): a tracked file is
+// Repo.Tracked under context.WithTimeout(base, RPCTimeout): a tracked file is
 // recorded, and one that isn't is untracked (ignored). entry is p's entry,
 // or the zero entry when it has none.
 func (s *Service) fileState(base context.Context, st repo.Status, p workspace.Path) (state FileState, entry repo.StatusEntry, err error) {

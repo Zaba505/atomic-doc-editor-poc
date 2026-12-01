@@ -2,56 +2,42 @@ package repo
 
 import "strconv"
 
-// Kind is the classified outcome of a failed atomic run (design §3.8). The zero
-// value is none of them.
+// Kind is the classified outcome of a failed call to the sidecar (sidecar
+// design §4.4). The zero value is none of them.
 type Kind int
 
-// One Kind per outcome of design §3.8, in rule order. Rules 22 and 24 both
-// classify as Internal. Unavailable and Stale come from the sidecar client
-// (sidecar design §4.4) and follow the CLI's kinds, so that no earlier value
-// changes.
+// One Kind per row of sidecar design §4.4. internal/atomicrpc's decoder
+// produces every one of them, and internal/bootstrap reads NotRepository.
 const (
-	CLIMissing          Kind = iota + 1 // rule 1: the binary is missing
-	Timeout                             // rule 2: the context's deadline passed
-	MovedWorkingCopy                    // rule 3
-	Locked                              // rule 4
-	IdentityMissing                     // rule 5
-	NothingToRecord                     // rule 6
-	ConflictMarkers                     // rule 7
-	UnrecordedChanges                   // rule 8
-	ViewExists                          // rule 9
-	ViewNotFound                        // rule 10
-	InvalidArgument                     // rule 11
-	NotRepository                       // rule 12
-	TargetExists                        // rule 13
-	Diverged                            // rule 14
-	PushUnverified                      // rule 15
-	Conflict                            // rule 16
-	RemoteNotConfigured                 // rule 17
-	Auth                                // rule 18
-	RemoteNotFound                      // rule 19
-	Offline                             // rule 20
-	RemoteRejected                      // rule 21, "Remote" in §3.8; renamed because of the Remote type
-	Internal                            // rules 22 and 24
-	Panic                               // rule 23
-	Unavailable                         // sidecar §4.4: the sidecar could not be reached
-	Stale                               // sidecar §4.4: VIEW_STALE, the view changed outside the editor
+	Timeout             Kind = iota + 1 // the context's deadline passed, or gRPC DeadlineExceeded
+	Locked                              // the repository is locked
+	NothingToRecord                     // CHANGE_REJECTED: nothing to record
+	ConflictMarkers                     // CHANGE_REJECTED: a file holds conflict markers
+	UnrecordedChanges                   // PRECONDITION_FAILED: the working copy has unrecorded changes
+	ViewExists                          // VIEW: the view already exists
+	ViewNotFound                        // VIEW: no view of that name
+	InvalidArgument                     // INVALID_ARGUMENT, or a request the client refused to send
+	NotRepository                       // REPOSITORY_NOT_FOUND: no working copy there
+	Diverged                            // REMOTE conflict: the remote has changes the view lacks
+	PushUnverified                      // REMOTE verify: the push could not be verified
+	RemoteNotConfigured                 // NOT_FOUND: no remote named origin
+	Auth                                // the remote refused the credentials, or the sidecar has none
+	RemoteNotFound                      // REMOTE: the remote has no such project
+	Offline                             // REMOTE connect: the remote could not be reached
+	RemoteRejected                      // REMOTE, otherwise; "Remote" in design §3.8, renamed because of the Remote type
+	Internal                            // anything else
+	Unavailable                         // the sidecar could not be reached
+	Stale                               // VIEW_STALE: the view changed outside the editor
 )
 
 // String returns the constant's name, such as "Locked", or "Kind(<n>)" for a
 // value that is none of them.
 func (k Kind) String() string {
 	switch k {
-	case CLIMissing:
-		return "CLIMissing"
 	case Timeout:
 		return "Timeout"
-	case MovedWorkingCopy:
-		return "MovedWorkingCopy"
 	case Locked:
 		return "Locked"
-	case IdentityMissing:
-		return "IdentityMissing"
 	case NothingToRecord:
 		return "NothingToRecord"
 	case ConflictMarkers:
@@ -66,14 +52,10 @@ func (k Kind) String() string {
 		return "InvalidArgument"
 	case NotRepository:
 		return "NotRepository"
-	case TargetExists:
-		return "TargetExists"
 	case Diverged:
 		return "Diverged"
 	case PushUnverified:
 		return "PushUnverified"
-	case Conflict:
-		return "Conflict"
 	case RemoteNotConfigured:
 		return "RemoteNotConfigured"
 	case Auth:
@@ -86,8 +68,6 @@ func (k Kind) String() string {
 		return "RemoteRejected"
 	case Internal:
 		return "Internal"
-	case Panic:
-		return "Panic"
 	case Unavailable:
 		return "Unavailable"
 	case Stale:
@@ -96,16 +76,19 @@ func (k Kind) String() string {
 	return "Kind(" + strconv.Itoa(int(k)) + ")"
 }
 
-// Error is every non-zero exit, classified (section 3.8).
+// Error is every failed call to the sidecar, classified (sidecar design
+// §4.4). The sidecar sends no stages, hint or exit status, so
+// internal/atomicrpc leaves Stages, Hint and Exit empty; the web UI still
+// shows them when they are set.
 type Error struct {
 	Op      string // "record", "push", ...
 	Kind    Kind
-	Code    string   // e.g. "CHANGE_REJECTED", from "atomic:<CODE>:" in Message
-	Message string   // the LAST ✗ line, without the glyph; for the UI only
-	Stages  []string // earlier ✗ lines, e.g. "Failed to fetch remote metadata"
-	Hint    string   // the "Hint:" text, if any
+	Code    string   // e.g. "CHANGE_REJECTED", from "atomic:<CODE>:" in the sidecar's message
+	Message string   // for the UI only
+	Stages  []string // earlier steps that failed, e.g. "Failed to fetch remote metadata"
+	Hint    string   // a hint, if any
 	Exit    int
-	Err     error // the *atomiccli.ExitError, or the runner's error
+	Err     error // the cause, such as the gRPC status error
 }
 
 // Error returns "repo: <op>: <kind> (<code>, exit <n>)", or

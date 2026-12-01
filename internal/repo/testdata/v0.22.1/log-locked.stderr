@@ -1,3 +1,0 @@
-✗ Internal error: atomic:REPOSITORY: failed to open repository at /tmp/golden/work/main: Database already open. Cannot acquire lock.
-
-Hint: This appears to be a bug. Please report it at: https://github.com/atomicdotdev/atomic/issues

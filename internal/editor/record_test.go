@@ -443,7 +443,6 @@ func TestRecordNoIdentity(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []repo.Author{bob}, got.Authors)
 	require.Len(t, r.Records(), 1)
-	require.Empty(t, r.Records()[0].Identity)
 	require.Equal(t, []string{"Status", "Record"}, r.Ops())
 }
 
@@ -480,7 +479,7 @@ func TestRecordAtomicAnswers(t *testing.T) {
 	}{
 		{repo.NothingToRecord, editor.NothingToRecord, nothingToRecordMessage},
 		{repo.ConflictMarkers, editor.ConflictMarkers, conflictMessage},
-		{repo.IdentityMissing, 0, ""},
+		{repo.Unavailable, 0, ""},
 		{repo.Locked, editor.Locked, lockedMessage},
 		{repo.Timeout, 0, ""},
 		{repo.Internal, 0, ""},
@@ -521,7 +520,7 @@ func TestRecordAtomicAnswers(t *testing.T) {
 
 func TestRecordContext(t *testing.T) {
 	t.Parallel()
-	t.Run("the reads run under the request context with CLITimeout", func(t *testing.T) {
+	t.Run("the reads run under the request context with RPCTimeout", func(t *testing.T) {
 		t.Parallel()
 		synctest.Test(t, func(t *testing.T) {
 			start := time.Now()
@@ -535,7 +534,7 @@ func TestRecordContext(t *testing.T) {
 			require.Equal(t, []string{"Status", "Record"}, r.Ops())
 			for _, call := range calls {
 				require.True(t, call.HasDeadline, call.Op)
-				require.Equal(t, start.Add(c.CLITimeout), call.Deadline, call.Op)
+				require.Equal(t, start.Add(c.RPCTimeout), call.Deadline, call.Op)
 				require.NoError(t, call.Err, call.Op)
 			}
 		})
@@ -578,7 +577,7 @@ func TestRecordContext(t *testing.T) {
 			require.Equal(t, "Record", rec.Op)
 			require.NoError(t, rec.Err, "the request's cancellation didn't reach the record")
 			require.True(t, rec.HasDeadline)
-			require.Equal(t, start.Add(c.CLITimeout), rec.Deadline)
+			require.Equal(t, start.Add(c.RPCTimeout), rec.Deadline)
 		})
 	})
 	t.Run("cancelling Lifetime cancels the record", func(t *testing.T) {

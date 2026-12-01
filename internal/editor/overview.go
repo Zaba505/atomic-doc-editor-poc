@@ -148,9 +148,9 @@ func names(views []repo.View) []string {
 	return out
 }
 
-// views runs Repo.Views under context.WithTimeout(base, CLITimeout).
+// views runs Repo.Views under context.WithTimeout(base, RPCTimeout).
 func (s *Service) views(base context.Context) (repo.ViewList, error) {
-	ctx, cancel := context.WithTimeout(base, s.cfg.CLITimeout)
+	ctx, cancel := context.WithTimeout(base, s.cfg.RPCTimeout)
 	defer cancel()
 	list, err := s.cfg.Repo.Views(ctx)
 	if err != nil {

@@ -49,7 +49,7 @@ const (
 // change recorded in this run; and origin. It only reads: it never pushes
 // and changes no baseline.
 //
-// Every read runs under ctx with CLITimeout.
+// Every read runs under ctx with RPCTimeout.
 func (s *Service) PushPlan(ctx context.Context) (PushPlan, error) {
 	release, err := s.acquire(ctx, "push plan")
 	if err != nil {
@@ -83,10 +83,10 @@ func (s *Service) PushPlan(ctx context.Context) (PushPlan, error) {
 	return plan, nil
 }
 
-// origin runs Repo.Remotes under context.WithTimeout(base, CLITimeout) and
+// origin runs Repo.Remotes under context.WithTimeout(base, RPCTimeout) and
 // returns the remote named exactly origin, or nil when there is none.
 func (s *Service) origin(base context.Context) (*repo.Remote, error) {
-	ctx, cancel := context.WithTimeout(base, s.cfg.CLITimeout)
+	ctx, cancel := context.WithTimeout(base, s.cfg.RPCTimeout)
 	defer cancel()
 	remotes, err := s.cfg.Repo.Remotes(ctx)
 	if err != nil {
@@ -107,7 +107,7 @@ func (s *Service) origin(base context.Context) (*repo.Remote, error) {
 // nothing: a busy semaphore; and a form from another view. Unrecorded entries
 // never block it (§5.3).
 //
-// Its reads run under ctx with CLITimeout. The push runs under the service's
+// Its reads run under ctx with RPCTimeout. The push runs under the service's
 // lifetime with PushTimeout, so that closing the tab never stops it (D13).
 // Success is a nil error from Repo.Push; atomic's output is not inspected.
 // After a success every view in req.View's chain is Pushed; when the views
@@ -158,10 +158,8 @@ func (s *Service) runPush(req repo.PushRequest) (repo.PushResult, error) {
 // pushError turns Repo.Push's error into what Push returns. st is the Status
 // Push read, for the refusal's Entries.
 func (s *Service) pushError(err error, st repo.Status) error {
-	// Output atomic printed that the editor can't read is a failure, whatever
-	// Kind carries it.
 	var re *repo.Error
-	if !errors.As(err, &re) || errors.Is(err, repo.ErrSchema) {
+	if !errors.As(err, &re) {
 		return redact("push", "atomic", err)
 	}
 	refusal := func(reason Reason, message string) *Refusal {
@@ -173,13 +171,13 @@ func (s *Service) pushError(err error, st repo.Status) error {
 		ref = refusal(Diverged, divergedMessage)
 	case repo.RemoteRejected:
 		ref = refusal(RemoteRejected, remoteRejectedMessage)
-	case repo.Auth, repo.IdentityMissing:
+	case repo.Auth:
 		ref = refusal(Auth, authMessage)
 	case repo.RemoteNotFound:
 		ref = refusal(RemoteNotFound, remoteNotFoundMessage)
 	case repo.Offline, repo.Timeout:
 		ref = refusal(Offline, offlineMessage)
-	case repo.PushUnverified, repo.Conflict:
+	case repo.PushUnverified:
 		ref = refusal(PushFailed, pushFailedMessage)
 	case repo.Locked:
 		ref = lockedRefusal(re)

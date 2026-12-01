@@ -32,22 +32,15 @@ type atomicErr struct {
 	Note    string
 }
 
-// identityMissingNote is the advice for atomic having no identity to sign
-// or push with. The editor never names one (sidecar design §4.6), so the fix
-// is the sidecar's, not the page's.
-const identityMissingNote = "atomic has no identity to sign with. The sidecar's identity must be registered with atomic.storage; ATOMICD_IDENTITY picks which identity the sidecar uses."
-
 // newAtomicErr is e as the "atomic-error" partial shows it, with the advice
 // for its Kind (design §7).
 func newAtomicErr(e *repo.Error) *atomicErr {
 	a := &atomicErr{Message: e.Message, Stages: e.Stages, Hint: e.Hint, Note: bugNote}
 	switch e.Kind {
-	case repo.CLIMissing:
-		a.Note = "atomic not found on PATH; install atomic 0.22.x or set DOCEDIT_ATOMIC"
+	case repo.Unavailable:
+		a.Note = "the sidecar isn't answering; check that atomicd is running and that DOCEDIT_ATOMICD_SOCKET names its socket"
 	case repo.Timeout:
 		a.Note = "atomic took longer than its time limit; try again"
-	case repo.IdentityMissing:
-		a.Note = identityMissingNote
 	}
 	return a
 }

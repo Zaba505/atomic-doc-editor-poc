@@ -9,11 +9,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/z5labs/bedrock/config"
 	"github.com/z5labs/humus"
 	"github.com/z5labs/humus/http/httpserver"
 
-	"github.com/Zaba505/atomic-doc-editor-poc/internal/atomiccli"
+	"github.com/Zaba505/atomic-doc-editor-poc/internal/atomicrpc"
 	"github.com/Zaba505/atomic-doc-editor-poc/internal/bootstrap"
 	"github.com/Zaba505/atomic-doc-editor-poc/internal/editor"
 	"github.com/Zaba505/atomic-doc-editor-poc/internal/repo"
@@ -34,17 +33,16 @@ const (
 
 	// tokenBytes is the length of the per-run session token (§8.1).
 	tokenBytes = 32
-
-	// noIdentity is design §7's no-identity text.
-	noIdentity = "No Atomic identity: recording and pushing are disabled. Create one with `atomic identity new <name> --email <email> --set-default` and register it with `atomic identity register https://atomic.storage`."
 )
 
 // Init builds the editor on h and returns its one Service, the HTTPS server
 // (design §6). It runs every startup step in order and returns at the first
-// error: the settings, atomic's version, the clone or the verify of the
-// working copy, the identity check, the session token and the certificate.
-// Nothing listens until the working copy is ready, so a failed clone never
-// holds the port.
+// error: the settings, the connection to the sidecar, the verification of
+// the working copy through it (sidecar design §4.5), the session token and
+// the certificate. Nothing listens until the working copy is verified.
+//
+// The connection to the sidecar is closed when the service stops, or when
+// Init fails after making it.
 //
 // Every line Init writes goes to s.Process.Stderr and starts with
 // "atomic-doc-editor: ". A warning is one line as it arises. An error is
@@ -71,22 +69,22 @@ func initService(ctx context.Context, s *humus.Setup, h Host, out io.Writer) (hu
 		return nil, err
 	}
 
-	// Steps 2 and 3.
+	// Step 2.
 	settings, err := ReadSettings(ctx, s.Process.Environment, h.Files)
 	if err != nil {
 		return nil, err
 	}
 
-	// Step 4.
-	env, err := atomiccli.ChildEnv(s.Process.Environment)
+	// Step 3. Dial connects on the first call, so nothing has reached the
+	// sidecar yet.
+	conn, err := atomicrpc.Dial(h.Sockets, settings.Socket)
 	if err != nil {
-		return nil, fmt.Errorf("couldn't build atomic's environment: %w", err)
+		return nil, fmt.Errorf("couldn't set up the connection to the sidecar: %w", err)
 	}
-
-	// Step 5.
-	client, err := atomiccli.NewClient(h.Programs, settings.Atomic, env)
+	s.OnStop(func(context.Context) error { return conn.Close() })
+	client, err := atomicrpc.New(conn, h.Random)
 	if err != nil {
-		return nil, fmt.Errorf("couldn't set up atomic: %w", err)
+		return nil, fmt.Errorf("couldn't set up the sidecar's client: %w", err)
 	}
 
 	// The startup warnings, in the order they arose. Each is also written
@@ -97,13 +95,9 @@ func initService(ctx context.Context, s *humus.Setup, h Host, out io.Writer) (hu
 		writeLines(out, w)
 	}
 
-	// Step 6.
-	if w := versionWarning(ctx, client, settings); w != "" {
-		warn(w)
-	}
-
-	// Step 7.
-	outcome, err := ensureWorkingCopy(ctx, h, client, settings)
+	// Step 4.
+	sidecar := &sidecarAdapter{client: client}
+	outcome, err := verify(ctx, sidecar, settings)
 	if err != nil {
 		return nil, err
 	}
@@ -111,14 +105,14 @@ func initService(ctx context.Context, s *humus.Setup, h Host, out io.Writer) (hu
 		warn(w)
 	}
 
-	// Step 8.
+	// Step 5.
 	root, err := h.Roots.OpenRoot(settings.WorkDir)
 	if err != nil {
 		return nil, fmt.Errorf("couldn't open the working copy at %s: %w", settings.WorkDir, err)
 	}
 	s.OnStop(func(context.Context) error { return root.Close() })
 
-	// Step 9. Its errors, like step 13's, are plain whatever their cause,
+	// Step 6. Its errors, like step 8's, are plain whatever their cause,
 	// so no setting is ever blamed for them: %v drops the chain.
 	files, err := workspace.New(root, settings.MaxFileBytes, maxEntries)
 	if err != nil {
@@ -128,24 +122,13 @@ func initService(ctx context.Context, s *humus.Setup, h Host, out io.Writer) (hu
 		return nil, fmt.Errorf("couldn't remove the editor's leftover temporary files: %v", err)
 	}
 
-	// Step 10.
-	r, err := repo.Open(client, settings.WorkDir)
-	if err != nil {
-		return nil, fmt.Errorf("couldn't open the working copy at %s: %w", settings.WorkDir, err)
-	}
-
-	// Step 11.
-	if err := verifyIdentity(ctx, r, settings, out); err != nil {
-		return nil, err
-	}
-
-	// Step 12.
+	// Step 7.
 	token := make([]byte, tokenBytes)
 	if _, err := io.ReadFull(h.Random, token); err != nil {
 		return nil, fmt.Errorf("couldn't make the session token: %w", err)
 	}
 
-	// Step 13.
+	// Step 8.
 	cert, err := selfsigned.New(h.Random, h.Now(), settings.CertHosts)
 	if err != nil {
 		return nil, fmt.Errorf("couldn't make the certificate: %v", err)
@@ -156,7 +139,7 @@ func initService(ctx context.Context, s *humus.Setup, h Host, out io.Writer) (hu
 		return nil, fmt.Errorf("couldn't serve the certificate: %v", err)
 	}
 
-	// Step 14. A signal cancels ctx at once; mutations keep running until
+	// Step 9. A signal cancels ctx at once; mutations keep running until
 	// shutdown reaches the OnStop functions (D13).
 	lifetime, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	s.OnStop(func(context.Context) error {
@@ -164,27 +147,23 @@ func initService(ctx context.Context, s *humus.Setup, h Host, out io.Writer) (hu
 		return nil
 	})
 
-	// Step 15.
+	// Step 10. The repository Verify resolved is the editor's Repo.
 	cfg := editor.Config{
-		Repo:           r,
+		Repo:           sidecar.resolved,
 		Files:          files,
 		Now:            h.Now,
 		Lifetime:       lifetime,
 		LockWait:       lockWait,
-		CLITimeout:     settings.CLITimeout,
+		RPCTimeout:     settings.RPCTimeout,
 		PushTimeout:    settings.PushTimeout,
 		RequestTimeout: settings.RequestTimeout,
-	}
-	if outcome.Cloned {
-		views := outcome.Views
-		cfg.Cloned = &views
 	}
 	ed, err := editor.New(cfg)
 	if err != nil {
 		return nil, fmt.Errorf("couldn't set up the editor: %w", err)
 	}
 
-	// Step 16.
+	// Step 11.
 	handler, err := web.New(s, web.Options{
 		Editor:       ed,
 		Port:         settings.Port,
@@ -198,100 +177,69 @@ func initService(ctx context.Context, s *humus.Setup, h Host, out io.Writer) (hu
 		return nil, fmt.Errorf("couldn't set up the web UI: %w", err)
 	}
 
-	// Step 17.
+	// Step 12.
 	svc, err := httpserver.NewService(ctx, s, h, httpSettings, handler)
 	if err != nil {
 		return nil, fmt.Errorf("couldn't listen on %s: %w", httpSettings.Addr, err)
 	}
 
 	// The editor now holds the port, so the link is safe to print.
-	writeLines(out, "open https://"+httpSettings.Addr+"/?token="+web.TokenText(token)+"  (project "+settings.Project.String()+", view "+outcome.View+")")
+	writeLines(out, "open https://"+settings.LinkAddr+"/?token="+web.TokenText(token)+"  (project "+settings.Project.String()+", view "+outcome.View+")")
 	writeLines(out, "the certificate is self-signed and new each run, so your browser warns once; check that it shows SHA-256 "+selfsigned.Fingerprint(cert)+", then proceed")
 	return svc, nil
 }
 
-// versionWarning runs step 6 and returns its warning, or "" for a tested
-// atomic. An untested or unreadable version never stops startup (§3.3).
-func versionWarning(ctx context.Context, client *atomiccli.Client, settings Settings) string {
-	ctx, cancel := context.WithTimeout(ctx, settings.CLITimeout)
+// verify runs step 4, bootstrap.Verify, under RPCTimeout. Its error is
+// bootstrap's, so a *config.Error still exits 78, except that a sidecar that
+// can't be reached is named after DOCEDIT_ATOMICD_SOCKET.
+func verify(ctx context.Context, sidecar *sidecarAdapter, settings Settings) (bootstrap.Outcome, error) {
+	ctx, cancel := context.WithTimeout(ctx, settings.RPCTimeout)
 	defer cancel()
-	v, err := repo.ReadVersion(ctx, client, settings.Home)
-	if err != nil {
-		return "couldn't read atomic's version (" + oneLine(err.Error()) + "); this editor is tested with atomic 0.22.x"
-	}
-	if !v.Tested() {
-		return fmt.Sprintf("atomic %d.%d.%d is untested; this editor is tested with atomic 0.22.x", v.Major, v.Minor, v.Patch)
-	}
-	return ""
-}
-
-// ensureWorkingCopy runs step 7 under CloneTimeout. Its error is
-// bootstrap's, unchanged, so a *config.Error still exits 78.
-func ensureWorkingCopy(ctx context.Context, h Host, client *atomiccli.Client, settings Settings) (bootstrap.Outcome, error) {
-	ctx, cancel := context.WithTimeout(ctx, settings.CloneTimeout)
-	defer cancel()
-	return bootstrap.EnsureWorkingCopy(ctx, h.Files, atomicAdapter{client: client}, bootstrap.Want{
-		Project:        settings.Project,
-		Dir:            settings.WorkDir,
-		View:           settings.View,
-		RequestTimeout: settings.RequestTimeout,
+	outcome, err := bootstrap.Verify(ctx, sidecar, bootstrap.Want{
+		Project: settings.Project,
+		Dir:     settings.WorkDir,
 	})
-}
-
-// identityRepo is what the identity check needs of a working copy.
-type identityRepo interface {
-	Whoami(ctx context.Context) (repo.Identity, error)
-	IdentityByName(ctx context.Context, name string) (repo.Identity, error)
-}
-
-// verifyIdentity is step 11. A DOCEDIT_IDENTITY that names no identity is a
-// config error. No default identity is a warning on stderr only: the page's
-// banner comes from the editor's Overview, so it goes once one exists.
-func verifyIdentity(ctx context.Context, r identityRepo, settings Settings, out io.Writer) error {
-	ctx, cancel := context.WithTimeout(ctx, settings.CLITimeout)
-	defer cancel()
-	if settings.Identity != "" {
-		_, err := r.IdentityByName(ctx, settings.Identity)
-		switch {
-		case errors.Is(err, repo.ErrIdentityNotFound):
-			return &config.Error{
-				Name: "DOCEDIT_IDENTITY",
-				Err:  fmt.Errorf("atomic has no identity of that name; run `atomic identity list` to see the identities there are: %w", err),
-			}
-		case err != nil:
-			return fmt.Errorf("couldn't check DOCEDIT_IDENTITY: %w", err)
-		}
-		return nil
+	if re, ok := errors.AsType[*repo.Error](err); ok && re.Kind == repo.Unavailable {
+		return bootstrap.Outcome{}, fmt.Errorf("the sidecar isn't answering on DOCEDIT_ATOMICD_SOCKET (%s); check that atomicd is running: %w", settings.Socket, err)
 	}
-	_, err := r.Whoami(ctx)
-	switch {
-	case errors.Is(err, repo.ErrNoIdentity):
-		writeLines(out, noIdentity)
-	case err != nil:
-		return fmt.Errorf("couldn't read the default identity: %w", err)
-	}
-	return nil
-}
-
-// atomicAdapter is bootstrap's Atomic on an atomiccli.Client.
-type atomicAdapter struct {
-	client *atomiccli.Client
-}
-
-var _ bootstrap.Atomic = atomicAdapter{}
-
-// Clone runs repo.Clone.
-func (a atomicAdapter) Clone(ctx context.Context, req repo.CloneRequest) error {
-	return repo.Clone(ctx, a.client, req)
-}
-
-// Open returns repo.Open's *repo.Repo as a bootstrap.Repo.
-func (a atomicAdapter) Open(dir string) (bootstrap.Repo, error) {
-	r, err := repo.Open(a.client, dir)
 	if err != nil {
-		// A nil *repo.Repo would make a non-nil bootstrap.Repo.
+		return bootstrap.Outcome{}, err
+	}
+	if sidecar.resolved == nil {
+		return bootstrap.Outcome{}, errors.New("app: the sidecar verified the working copy without resolving it")
+	}
+	return outcome, nil
+}
+
+// sidecarAdapter is bootstrap's Sidecar on an *atomicrpc.Client. It keeps
+// the repository it resolved, which becomes the editor's Repo.
+type sidecarAdapter struct {
+	client   *atomicrpc.Client
+	resolved *atomicrpc.Repo
+}
+
+var (
+	_ bootstrap.Sidecar = (*sidecarAdapter)(nil)
+	_ editor.Repo       = (*atomicrpc.Repo)(nil)
+)
+
+// Version calls the client's Version.
+func (a *sidecarAdapter) Version(ctx context.Context) (bootstrap.SidecarVersion, error) {
+	v, err := a.client.Version(ctx)
+	if err != nil {
+		return bootstrap.SidecarVersion{}, err
+	}
+	return bootstrap.SidecarVersion{Implementation: v.Implementation, Protocol: v.Protocol}, nil
+}
+
+// Resolve calls the client's Resolve, and keeps the repository it returns.
+func (a *sidecarAdapter) Resolve(ctx context.Context, dir string) (bootstrap.WorkingCopy, error) {
+	r, err := a.client.Resolve(ctx, dir)
+	if err != nil {
+		// A nil *atomicrpc.Repo would make a non-nil WorkingCopy.
 		return nil, err
 	}
+	a.resolved = r
 	return r, nil
 }
 
@@ -306,9 +254,4 @@ func writeLines(w io.Writer, text string) {
 	}
 	// A failed write to stderr has nowhere left to be reported.
 	_, _ = io.WriteString(w, b.String())
-}
-
-// oneLine joins a multi-line text into one line.
-func oneLine(s string) string {
-	return strings.Join(strings.Fields(s), " ")
 }

@@ -11,7 +11,6 @@
     "go tool buf generate && test -z \"$(git status --porcelain -- internal/atomicpb)\"",
     "go build ./...",
     "go vet ./...",
-    "go vet -tags interop ./...",
     "go test -race ./...",
     "test -z \"$(gofmt -l .)\"",
     "cargo fmt --manifest-path atomicd/Cargo.toml --check",

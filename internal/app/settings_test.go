@@ -2,7 +2,6 @@ package app_test
 
 import (
 	"errors"
-	"io/fs"
 	"maps"
 	"math"
 	"path/filepath"
@@ -17,13 +16,15 @@ import (
 	"github.com/z5labs/humus/http/httpserver"
 
 	"github.com/Zaba505/atomic-doc-editor-poc/internal/app"
-	"github.com/Zaba505/atomic-doc-editor-poc/internal/atomiccli"
 )
 
 const projectURL = "https://acme.atomic.storage/workspaces/w/projects/p"
 
-// fixture is a hosttest directory holding an executable bin/atomic, and the
-// smallest environment that reads cleanly against it.
+// socket is DOCEDIT_ATOMICD_SOCKET in the fixture's environment.
+const socket = "/run/atomicd/atomicd.sock"
+
+// fixture is a hosttest directory, and the smallest environment that reads
+// cleanly against it.
 type fixture struct {
 	host  *hosttest.Host
 	files *hosttest.Filesystem
@@ -32,21 +33,14 @@ type fixture struct {
 
 func newFixture(t *testing.T) fixture {
 	t.Helper()
-	h := hosttest.New(t, hosttest.WithFiles(map[string][]byte{
-		"bin/atomic":   []byte("#!/bin/sh\n"),
-		"empty/.keep":  nil,
-		"other/atomic": []byte("#!/bin/sh\n"),
-	}))
-	files := h.Filesystem()
-	require.NoError(t, files.Chmod(h.Path("bin/atomic"), 0o755))
+	h := hosttest.New(t)
 	return fixture{
 		host:  h,
-		files: files,
+		files: h.Filesystem(),
 		env: map[string]string{
-			"DOCEDIT_PROJECT_URL": projectURL,
-			"DOCEDIT_WORKDIR":     h.Path("wc"),
-			"HOME":                h.Path("home"),
-			"PATH":                h.Path("bin"),
+			"DOCEDIT_PROJECT_URL":    projectURL,
+			"DOCEDIT_WORKDIR":        h.Path("wc"),
+			"DOCEDIT_ATOMICD_SOCKET": socket,
 		},
 	}
 }
@@ -58,7 +52,7 @@ func (f fixture) read(t *testing.T, set map[string]string, unset ...string) (app
 	return f.readWith(t, f.files, set, unset...)
 }
 
-func (f fixture) readWith(t *testing.T, files app.SettingsFiles, set map[string]string, unset ...string) (app.Settings, error) {
+func (f fixture) readWith(t *testing.T, files app.Files, set map[string]string, unset ...string) (app.Settings, error) {
 	t.Helper()
 	env := maps.Clone(f.env)
 	maps.Copy(env, set)
@@ -99,13 +93,10 @@ func requireNames(t *testing.T, err error, want ...string) {
 	require.ElementsMatch(t, want, configNames(err), "error: %v", err)
 }
 
-// failingGetwd is a SettingsFiles whose Getwd fails and whose Stat is the
-// fixture's.
-type failingGetwd struct{ files *hosttest.Filesystem }
+// failingGetwd is a Files whose Getwd fails.
+type failingGetwd struct{}
 
 func (failingGetwd) Getwd() (string, error) { return "", errors.New("getwd failed") }
-
-func (f failingGetwd) Stat(name string) (fs.FileInfo, error) { return f.files.Stat(name) }
 
 func TestReadSettingsDefaults(t *testing.T) {
 	t.Parallel()
@@ -116,15 +107,13 @@ func TestReadSettingsDefaults(t *testing.T) {
 
 	require.Equal(t, projectURL+"/code", s.Project.String())
 	require.Equal(t, f.host.Path("wc"), s.WorkDir)
-	require.Equal(t, f.host.Path("home"), s.Home)
-	require.Equal(t, "dev", s.View)
-	require.Equal(t, "", s.Identity)
+	require.Equal(t, socket, s.Socket)
 	require.Equal(t, "127.0.0.1:8443", s.HTTP.Addr)
 	require.Equal(t, "8443", s.Port)
+	require.Equal(t, "127.0.0.1:8443", s.LinkAddr)
 	require.Equal(t, int64(1048576), s.MaxFileBytes)
-	require.Equal(t, 60*time.Second, s.CLITimeout)
+	require.Equal(t, 60*time.Second, s.RPCTimeout)
 	require.Equal(t, 5*time.Minute, s.PushTimeout)
-	require.Equal(t, 15*time.Minute, s.CloneTimeout)
 	require.Equal(t, 60*time.Second, s.RequestTimeout)
 	require.Equal(t, 2*time.Second, s.HTTP.ReadHeaderTimeout)
 	require.Equal(t, 30*time.Second, s.HTTP.ReadTimeout)
@@ -132,7 +121,6 @@ func TestReadSettingsDefaults(t *testing.T) {
 	require.Equal(t, 120*time.Second, s.HTTP.IdleTimeout)
 	require.Equal(t, 1<<20, s.HTTP.MaxHeaderBytes)
 	require.Equal(t, []string{"localhost", "127.0.0.1"}, s.CertHosts)
-	require.Equal(t, f.host.Path("bin/atomic"), s.Atomic)
 
 	// HTTP is httpserver's defaults with Addr and the five limits applied.
 	want := httpserver.DefaultSettings()
@@ -148,30 +136,30 @@ func TestReadSettingsReportsEveryProblem(t *testing.T) {
 	f := newFixture(t)
 
 	_, err := f.read(t, map[string]string{
-		"DOCEDIT_WORKDIR":         "",
-		"DOCEDIT_VIEW":            "-x",
-		"DOCEDIT_ADDR":            "127.0.0.1:0",
-		"DOCEDIT_MAX_FILE_BYTES":  "1023",
-		"DOCEDIT_REQUEST_TIMEOUT": "1500ms",
-		"HOME":                    "home",
-		"PATH":                    f.host.Path("empty"),
+		"DOCEDIT_WORKDIR":                "",
+		"DOCEDIT_ATOMICD_SOCKET":         "run/atomicd.sock",
+		"DOCEDIT_ADDR":                   "127.0.0.1:0",
+		"DOCEDIT_ALLOW_UNSPECIFIED_ADDR": "maybe",
+		"DOCEDIT_MAX_FILE_BYTES":         "1023",
+		"DOCEDIT_RPC_TIMEOUT":            "0s",
+		"DOCEDIT_REQUEST_TIMEOUT":        "1500ms",
 	}, "DOCEDIT_PROJECT_URL")
 
 	requireNames(t, err,
 		"DOCEDIT_PROJECT_URL",
 		"DOCEDIT_WORKDIR",
-		"DOCEDIT_VIEW",
+		"DOCEDIT_ATOMICD_SOCKET",
 		"DOCEDIT_ADDR",
+		"DOCEDIT_ALLOW_UNSPECIFIED_ADDR",
 		"DOCEDIT_MAX_FILE_BYTES",
+		"DOCEDIT_RPC_TIMEOUT",
 		"DOCEDIT_REQUEST_TIMEOUT",
-		"HOME",
-		"DOCEDIT_ATOMIC",
 	)
 	// One "config NAME: ..." line each.
 	lines := strings.Split(err.Error(), "\n")
 	require.Len(t, lines, 8)
 	for _, line := range lines {
-		require.True(t, strings.HasPrefix(line, "config DOCEDIT_") || strings.HasPrefix(line, "config HOME: "), "line %q", line)
+		require.True(t, strings.HasPrefix(line, "config DOCEDIT_"), "line %q", line)
 	}
 }
 
@@ -183,7 +171,7 @@ func TestReadSettingsWorkDir(t *testing.T) {
 
 	t.Run("absolute stays as given, without Getwd", func(t *testing.T) {
 		t.Parallel()
-		s, err := f.readWith(t, failingGetwd{f.files}, map[string]string{"DOCEDIT_WORKDIR": "/srv/x"})
+		s, err := f.readWith(t, failingGetwd{}, map[string]string{"DOCEDIT_WORKDIR": "/srv/x"})
 		require.NoError(t, err)
 		require.Equal(t, "/srv/x", s.WorkDir)
 	})
@@ -203,7 +191,7 @@ func TestReadSettingsWorkDir(t *testing.T) {
 
 	t.Run("relative with a failing Getwd", func(t *testing.T) {
 		t.Parallel()
-		_, err := f.readWith(t, failingGetwd{f.files}, map[string]string{"DOCEDIT_WORKDIR": "wc"})
+		_, err := f.readWith(t, failingGetwd{}, map[string]string{"DOCEDIT_WORKDIR": "wc"})
 		requireNames(t, err, "DOCEDIT_WORKDIR")
 	})
 
@@ -259,18 +247,23 @@ func TestReadSettingsOneAtATime(t *testing.T) {
 			[]string{"0s", "500ms", "1500ms"},
 		)
 	})
-	t.Run("IDENTITY", func(t *testing.T) {
+	t.Run("ATOMICD_SOCKET", func(t *testing.T) {
 		t.Parallel()
-		checkOne(t, f, "DOCEDIT_IDENTITY",
-			[]string{"alice"},
-			[]string{"", "-x", "al\tice", "al\u007fice"},
+		checkOne(t, f, "DOCEDIT_ATOMICD_SOCKET",
+			[]string{"/run/atomicd/atomicd.sock", "/tmp/a.sock"},
+			[]string{"", "atomicd.sock", "./run/atomicd.sock"},
 		)
+		t.Run("unset", func(t *testing.T) {
+			t.Parallel()
+			_, err := f.read(t, nil, "DOCEDIT_ATOMICD_SOCKET")
+			requireNames(t, err, "DOCEDIT_ATOMICD_SOCKET")
+		})
 	})
-	t.Run("VIEW", func(t *testing.T) {
+	t.Run("ALLOW_UNSPECIFIED_ADDR", func(t *testing.T) {
 		t.Parallel()
-		checkOne(t, f, "DOCEDIT_VIEW",
-			[]string{"feature-1.2_x", strings.Repeat("a", 100)},
-			[]string{"a b", "é", "-x", strings.Repeat("a", 101)},
+		checkOne(t, f, "DOCEDIT_ALLOW_UNSPECIFIED_ADDR",
+			[]string{"true", "false", "1", "0"},
+			[]string{"", "yes", "on", "maybe"},
 		)
 	})
 	t.Run("PROJECT_URL", func(t *testing.T) {
@@ -280,18 +273,9 @@ func TestReadSettingsOneAtATime(t *testing.T) {
 			[]string{"http://acme.atomic.storage/workspaces/w/projects/p", "https://u:pw@acme.atomic.storage/workspaces/w/projects/p"},
 		)
 	})
-	t.Run("HOME", func(t *testing.T) {
-		t.Parallel()
-		checkOne(t, f, "HOME", nil, []string{"home", ""})
-		t.Run("unset", func(t *testing.T) {
-			t.Parallel()
-			_, err := f.read(t, nil, "HOME")
-			requireNames(t, err, "HOME")
-		})
-	})
 	t.Run("timeouts", func(t *testing.T) {
 		t.Parallel()
-		for _, name := range []string{"DOCEDIT_CLI_TIMEOUT", "DOCEDIT_PUSH_TIMEOUT", "DOCEDIT_CLONE_TIMEOUT"} {
+		for _, name := range []string{"DOCEDIT_RPC_TIMEOUT", "DOCEDIT_PUSH_TIMEOUT"} {
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
 				checkOne(t, f, name, []string{"1ns", "1h"}, []string{"0s", "-1s", "abc"})
@@ -324,12 +308,10 @@ func TestReadSettingsOneAtATime(t *testing.T) {
 	t.Run("set values are used", func(t *testing.T) {
 		t.Parallel()
 		s, err := f.read(t, map[string]string{
-			"DOCEDIT_VIEW":                "main",
-			"DOCEDIT_IDENTITY":            "alice",
+			"DOCEDIT_ATOMICD_SOCKET":      "/srv/atomicd.sock",
 			"DOCEDIT_ADDR":                "localhost:9000",
 			"DOCEDIT_MAX_FILE_BYTES":      "2048",
-			"DOCEDIT_CLI_TIMEOUT":         "10s",
-			"DOCEDIT_CLONE_TIMEOUT":       "1h",
+			"DOCEDIT_RPC_TIMEOUT":         "10s",
 			"DOCEDIT_REQUEST_TIMEOUT":     "2m",
 			"DOCEDIT_READ_HEADER_TIMEOUT": "3s",
 			"DOCEDIT_READ_TIMEOUT":        "4s",
@@ -338,13 +320,12 @@ func TestReadSettingsOneAtATime(t *testing.T) {
 			"DOCEDIT_MAX_HEADER_BYTES":    "4096",
 		})
 		require.NoError(t, err)
-		require.Equal(t, "main", s.View)
-		require.Equal(t, "alice", s.Identity)
+		require.Equal(t, "/srv/atomicd.sock", s.Socket)
 		require.Equal(t, "localhost:9000", s.HTTP.Addr)
 		require.Equal(t, "9000", s.Port)
+		require.Equal(t, "localhost:9000", s.LinkAddr)
 		require.Equal(t, int64(2048), s.MaxFileBytes)
-		require.Equal(t, 10*time.Second, s.CLITimeout)
-		require.Equal(t, time.Hour, s.CloneTimeout)
+		require.Equal(t, 10*time.Second, s.RPCTimeout)
 		require.Equal(t, 2*time.Minute, s.RequestTimeout)
 		require.Equal(t, 3*time.Second, s.HTTP.ReadHeaderTimeout)
 		require.Equal(t, 4*time.Second, s.HTTP.ReadTimeout)
@@ -399,45 +380,87 @@ func TestReadSettingsWriteTimeout(t *testing.T) {
 	})
 }
 
-func TestReadSettingsAtomic(t *testing.T) {
+// TestReadSettingsRemoved is sidecar design §6: the settings only the CLI
+// needed are no longer read, so setting one, even to a value that used to
+// be refused, has no effect and causes no error.
+func TestReadSettingsRemoved(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	want, err := f.read(t, nil)
+	require.NoError(t, err)
+
+	got, err := f.read(t, map[string]string{
+		"DOCEDIT_ATOMIC":        "not/absolute",
+		"DOCEDIT_IDENTITY":      "-x",
+		"DOCEDIT_VIEW":          "a b",
+		"DOCEDIT_CLONE_TIMEOUT": "abc",
+		"DOCEDIT_CLI_TIMEOUT":   "-1s",
+	})
+	require.NoError(t, err)
+	require.Equal(t, want, got)
+}
+
+// TestReadSettingsUnspecifiedAddr is SD14: DOCEDIT_ALLOW_UNSPECIFIED_ADDR
+// lets DOCEDIT_ADDR's host be 0.0.0.0 or ::, and nothing else.
+func TestReadSettingsUnspecifiedAddr(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 
-	t.Run("set and present is used as given", func(t *testing.T) {
-		t.Parallel()
-		bin := f.host.Path("other/atomic")
-		s, err := f.read(t, map[string]string{"DOCEDIT_ATOMIC": bin})
-		require.NoError(t, err)
-		require.Equal(t, bin, s.Atomic)
-	})
-	for _, v := range []string{"other/atomic", f.host.Path("missing/atomic"), ""} {
-		t.Run("bad "+v, func(t *testing.T) {
+	for _, addr := range []string{"0.0.0.0:8443", "[::]:8443"} {
+		t.Run("allowed "+addr, func(t *testing.T) {
 			t.Parallel()
-			_, err := f.read(t, map[string]string{"DOCEDIT_ATOMIC": v})
-			requireNames(t, err, "DOCEDIT_ATOMIC")
+			s, err := f.read(t, map[string]string{"DOCEDIT_ADDR": addr, "DOCEDIT_ALLOW_UNSPECIFIED_ADDR": "true"})
+			require.NoError(t, err)
+			require.Equal(t, addr, s.HTTP.Addr)
+			require.Equal(t, "8443", s.Port)
+			require.Equal(t, "127.0.0.1:8443", s.LinkAddr)
+			require.Equal(t, []string{"localhost", "127.0.0.1"}, s.CertHosts)
 		})
+		for _, allow := range []string{"", "false", "0"} {
+			t.Run("refused "+addr+" with "+allow, func(t *testing.T) {
+				t.Parallel()
+				set := map[string]string{"DOCEDIT_ADDR": addr}
+				if allow != "" {
+					set["DOCEDIT_ALLOW_UNSPECIFIED_ADDR"] = allow
+				}
+				_, err := f.read(t, set)
+				requireNames(t, err, "DOCEDIT_ADDR")
+				require.Contains(t, err.Error(), "DOCEDIT_ALLOW_UNSPECIFIED_ADDR")
+			})
+		}
 	}
-	t.Run("unset is found on PATH", func(t *testing.T) {
+
+	t.Run("still refused when allowed", func(t *testing.T) {
 		t.Parallel()
-		path := f.host.Path("empty") + ":" + f.host.Path("bin")
-		s, err := f.read(t, map[string]string{"PATH": path})
-		require.NoError(t, err)
-		require.Equal(t, f.host.Path("bin/atomic"), s.Atomic)
+		for _, addr := range []string{":8443", "192.168.1.2:8443", "example.com:8443", "0.0.0.0:0", "[::]:0", "[::%lo]:8443"} {
+			_, err := f.read(t, map[string]string{"DOCEDIT_ADDR": addr, "DOCEDIT_ALLOW_UNSPECIFIED_ADDR": "true"})
+			requireNames(t, err, "DOCEDIT_ADDR")
+		}
 	})
-	t.Run("not on PATH", func(t *testing.T) {
+
+	t.Run("loopback is unchanged when allowed", func(t *testing.T) {
 		t.Parallel()
-		path := f.host.Path("empty") + ":" + f.host.Path("other")
-		_, err := f.read(t, map[string]string{"PATH": path})
-		requireNames(t, err, "DOCEDIT_ATOMIC")
-		require.ErrorIs(t, err, atomiccli.ErrNotFound)
-		require.Equal(t, "config DOCEDIT_ATOMIC: atomic not found on PATH ("+path+"); install atomic 0.22.x or set DOCEDIT_ATOMIC", err.Error())
+		for addr, link := range map[string]string{
+			"127.0.0.1:8443": "127.0.0.1:8443",
+			"localhost:8443": "localhost:8443",
+			"[::1]:8443":     "[::1]:8443",
+		} {
+			s, err := f.read(t, map[string]string{"DOCEDIT_ADDR": addr, "DOCEDIT_ALLOW_UNSPECIFIED_ADDR": "true"})
+			require.NoError(t, err)
+			require.Equal(t, link, s.LinkAddr)
+		}
 	})
-	t.Run("PATH unset", func(t *testing.T) {
+
+	t.Run("a malformed allow names only itself", func(t *testing.T) {
 		t.Parallel()
-		_, err := f.read(t, nil, "PATH")
-		requireNames(t, err, "DOCEDIT_ATOMIC")
-		require.ErrorIs(t, err, atomiccli.ErrNotFound)
-		require.Equal(t, "config DOCEDIT_ATOMIC: atomic not found on PATH (); install atomic 0.22.x or set DOCEDIT_ATOMIC", err.Error())
+		_, err := f.read(t, map[string]string{"DOCEDIT_ADDR": "0.0.0.0:8443", "DOCEDIT_ALLOW_UNSPECIFIED_ADDR": "maybe"})
+		requireNames(t, err, "DOCEDIT_ALLOW_UNSPECIFIED_ADDR")
+	})
+
+	t.Run("a malformed allow beside a non-loopback addr names both", func(t *testing.T) {
+		t.Parallel()
+		_, err := f.read(t, map[string]string{"DOCEDIT_ADDR": "192.168.1.2:8443", "DOCEDIT_ALLOW_UNSPECIFIED_ADDR": "maybe"})
+		requireNames(t, err, "DOCEDIT_ADDR", "DOCEDIT_ALLOW_UNSPECIFIED_ADDR")
 	})
 }
 
@@ -462,6 +485,7 @@ func TestReadSettingsCertHosts(t *testing.T) {
 			require.Equal(t, tc.want, s.CertHosts)
 			require.Equal(t, "8443", s.Port)
 			require.Equal(t, tc.addr, s.HTTP.Addr)
+			require.Equal(t, tc.addr, s.LinkAddr)
 		})
 	}
 }

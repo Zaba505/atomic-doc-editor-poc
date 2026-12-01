@@ -1,8 +1,0 @@
-# Synthetic sample: push of feature when the remote already holds every change, stderr.
-# Not captured: only a real server produces it. Every line below the header is
-# what the atomic 0.22.1 source lines cited here print, with NO_COLOR=1 and the
-# progress UI hidden. Lines starting '# ' are this header and are not output.
-# '✓ Connected': https://github.com/atomicdotdev/atomic/blob/bf9893adb57dccbaa8f7e14277e02d060d74bf53/atomic-cli/src/commands/rpc.rs#L5382, printed by stage_line https://github.com/atomicdotdev/atomic/blob/bf9893adb57dccbaa8f7e14277e02d060d74bf53/atomic-cli/src/commands/rpc.rs#L5342-L5344
-# '✓ Fetched remote view metadata': https://github.com/atomicdotdev/atomic/blob/bf9893adb57dccbaa8f7e14277e02d060d74bf53/atomic-cli/src/commands/rpc.rs#L5447
-✓ Connected
-✓ Fetched remote view metadata

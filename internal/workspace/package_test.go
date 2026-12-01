@@ -27,7 +27,7 @@ var sources embed.FS
 // nothing that does I/O.
 func TestPackageBoundary(t *testing.T) {
 	t.Parallel()
-	forbidden := map[string]bool{"os": true, "os/exec": true, "io/ioutil": true, "net": true, "net/http": true, "syscall": true}
+	forbidden := map[string]bool{"os": true, "io/ioutil": true, "net": true, "net/http": true, "syscall": true}
 	sentinels := map[string]bool{
 		"ErrInvalidPath": true, "ErrHidden": true, "ErrNotText": true,
 		"ErrNotRegular": true, "ErrTooLarge": true, "ErrStale": true, "ErrReadOnly": true,
@@ -60,7 +60,7 @@ func TestPackageBoundary(t *testing.T) {
 			require.NoError(t, err)
 			first, _, _ := strings.Cut(path, "/")
 			require.NotContains(t, first, ".", "%s imports %s, which is not the standard library", name, path)
-			require.False(t, forbidden[path], "%s imports %s", name, path)
+			require.False(t, forbidden[path] || strings.HasPrefix(path, "os/"), "%s imports %s", name, path)
 		}
 
 		for _, decl := range f.Decls {

@@ -59,7 +59,7 @@ func config(r editor.Repo, f editor.Files) editor.Config {
 		Now:            fixedNow,
 		Lifetime:       context.Background(),
 		LockWait:       5 * time.Second,
-		CLITimeout:     60 * time.Second,
+		RPCTimeout:     60 * time.Second,
 		PushTimeout:    5 * time.Minute,
 		RequestTimeout: 60 * time.Second,
 	}
@@ -87,20 +87,20 @@ func TestNew(t *testing.T) {
 		t.Parallel()
 		_, err := editor.New(editor.Config{LockWait: -time.Second})
 		require.Error(t, err)
-		for _, name := range []string{"Repo", "Files", "Now", "Lifetime", "LockWait", "CLITimeout", "PushTimeout", "RequestTimeout"} {
+		for _, name := range []string{"Repo", "Files", "Now", "Lifetime", "LockWait", "RPCTimeout", "PushTimeout", "RequestTimeout"} {
 			require.Contains(t, err.Error(), name)
 		}
 	})
 
 	t.Run("each duration must be positive", func(t *testing.T) {
 		t.Parallel()
-		for _, name := range []string{"LockWait", "CLITimeout", "PushTimeout", "RequestTimeout"} {
+		for _, name := range []string{"LockWait", "RPCTimeout", "PushTimeout", "RequestTimeout"} {
 			c := config(&fakeRepo{}, &fakeFiles{})
 			switch name {
 			case "LockWait":
 				c.LockWait = 0
-			case "CLITimeout":
-				c.CLITimeout = 0
+			case "RPCTimeout":
+				c.RPCTimeout = 0
 			case "PushTimeout":
 				c.PushTimeout = -time.Minute
 			case "RequestTimeout":
