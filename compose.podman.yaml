@@ -1,0 +1,13 @@
+# For rootless Podman, which remaps container UIDs: keep the host user's UID
+# inside each container, so that the caller check and the working copy's file
+# owners line up (docs/sidecar.md §5.3). Use it on top of compose.yaml:
+#
+#   docker compose -f compose.yaml -f compose.podman.yaml up
+
+services:
+  clone:
+    userns_mode: keep-id
+  atomicd:
+    userns_mode: keep-id
+  editor:
+    userns_mode: keep-id

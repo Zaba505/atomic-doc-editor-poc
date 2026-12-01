@@ -1,0 +1,17 @@
+# The editor's build context is the repository root, but the build needs only
+# the Go module: go.mod, go.sum, cmd/ and internal/.
+.git
+.github
+.claude
+.env
+atomicd
+deploy
+docs
+third_party
+compose*.yaml
+Dockerfile
+.dockerignore
+
+# Go tests and their data aren't built into the binary.
+**/*_test.go
+**/testdata

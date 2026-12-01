@@ -12,6 +12,9 @@ name: CI
 # Change all four copies together, in the same pull request, and keep the
 # commands in the same order in each.
 #
+# A third job, `images`, builds the Compose stack's images. It isn't part of
+# the verify list, and runs only when the images' inputs change.
+#
 # The jobs' names, `verify` and `atomicd`, are the status checks a ruleset or
 # branch protection requires (`atomicd` once the owner adds it). Renaming one
 # breaks that requirement.
@@ -92,3 +95,98 @@ jobs:
 
       - name: Test
         run: cargo test --manifest-path atomicd/Cargo.toml --locked
+
+  # Builds the Compose stack's three images (docs/sidecar.md §9) when a change
+  # touches what goes into them. It isn't part of the verify list: an uncached
+  # libatomic build takes minutes. A pull request that touches none of those
+  # paths shows this job as skipped.
+  image-inputs:
+    name: image-inputs
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      changed: ${{ steps.filter.outputs.images }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Check whether the images' inputs changed
+        id: filter
+        uses: dorny/paths-filter@v4
+        with:
+          filters: |
+            images:
+              - 'atomicd/**'
+              - 'deploy/**'
+              - 'Dockerfile'
+              - '.dockerignore'
+              - 'compose*.yaml'
+              - 'go.mod'
+              - 'go.sum'
+              - '**/*.go'
+              - '.github/workflows/ci.yaml'
+
+  images:
+    name: images
+    needs: image-inputs
+    if: needs.image-inputs.outputs.changed == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Check clone.sh
+        run: shellcheck --shell=sh deploy/clone/clone.sh
+
+      - name: Check the Compose files
+        run: |
+          docker compose --env-file deploy/compose.env.example config --quiet
+          docker compose --env-file deploy/compose.env.example -f compose.yaml -f compose.podman.yaml config --quiet
+
+      - name: Set up BuildKit
+        uses: docker/setup-buildx-action@v4
+
+      - name: Build the sidecar image
+        uses: docker/build-push-action@v7
+        with:
+          context: atomicd
+          tags: atomicd:ci
+          load: true
+          cache-from: type=gha,scope=atomicd
+          cache-to: type=gha,mode=max,scope=atomicd
+
+      - name: Build the clone image
+        uses: docker/build-push-action@v7
+        with:
+          context: deploy/clone
+          tags: clone:ci
+          load: true
+          cache-from: type=gha,scope=clone
+          cache-to: type=gha,mode=max,scope=clone
+
+      - name: Build the editor image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          tags: editor:ci
+          load: true
+          cache-from: type=gha,scope=editor
+          cache-to: type=gha,mode=max,scope=editor
+
+      # Every library the sidecar links against must be in its runtime image.
+      - name: Check the sidecar's libraries
+        run: |
+          libs=$(docker run --rm --entrypoint ldd atomicd:ci /usr/local/bin/atomicd)
+          echo "$libs"
+          if echo "$libs" | grep -q 'not found'; then
+            echo "::error::the sidecar image is missing a library atomicd links against"
+            exit 1
+          fi
+
+      - name: Check the clone image's atomic
+        run: |
+          version=$(docker run --rm --entrypoint atomic clone:ci --version)
+          echo "$version"
+          test "$version" = "atomic 0.22.1"
