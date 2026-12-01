@@ -1,0 +1,136 @@
+// atomicd's own setup service (docs/sidecar.md SD16, §12.2).
+//
+// Atomic's contract has no RPC that lists workspaces, projects or a remote's
+// views, and none that clones. This service adds them, beside libatomic's
+// handlers and outside its vendored contract: it imports nothing from
+// third_party/atomic/proto, which stays verbatim (SD9).
+//
+// The caller never sends a URL (SD18). It names a workspace slug, a project
+// slug and a view name, and atomicd builds every atomic.storage URL itself,
+// from the server profile in $ATOMIC_CONFIG_DIR/config.toml, authenticating as
+// its own identity (SD4).
+//
+// Every error is a gRPC status whose message starts `atomicd:<REASON>: `
+// (§12.2's table), so a client decodes the prefix before anything else.
+syntax = "proto3";
+
+package atomicd.setup.v1;
+
+service SetupService {
+  // The sidecar's phase, the working copy's path and, once there is one, the
+  // project and view it holds.
+  rpc GetSetupState(GetSetupStateRequest) returns (SetupState);
+  // The workspaces the sidecar's identity can see in the profile's org.
+  rpc ListWorkspaces(ListWorkspacesRequest) returns (ListWorkspacesResponse);
+  // The projects in one workspace.
+  rpc ListProjects(ListProjectsRequest) returns (ListProjectsResponse);
+  // The views of one project on the remote.
+  rpc ListRemoteViews(ListRemoteViewsRequest) returns (ListRemoteViewsResponse);
+  // Clones a project's view into the working copy.
+  rpc StartClone(StartCloneRequest) returns (SetupState);
+}
+
+enum Phase {
+  PHASE_UNSPECIFIED = 0;
+  PHASE_UNCONFIGURED = 1;
+  PHASE_CLONING = 2;
+  PHASE_READY = 3;
+}
+
+enum Reason {
+  REASON_UNSPECIFIED = 0;
+  REASON_CONFIG = 1;       // config.toml, the server profile or the identity can't be used
+  REASON_AUTH = 2;         // atomic.storage refused the identity (401, 403), or no usable key
+  REASON_OFFLINE = 3;      // connect, DNS or TLS failure, or a request timeout
+  REASON_NOT_FOUND = 4;    // the workspace, project or view isn't on the remote
+  REASON_REMOTE = 5;       // any other refusal from atomic.storage
+  REASON_TIMEOUT = 6;      // the clone took longer than ATOMICD_CLONE_TIMEOUT
+  REASON_CLONE = 7;        // the clone failed locally: init, apply or materialize
+  REASON_INTERRUPTED = 8;  // the sidecar stopped during a clone; found at the next start
+}
+
+message SetupState {
+  Phase phase = 1;
+  string working_copy = 2;           // ATOMICD_REPOSITORY, absolute
+  optional Choice choice = 3;        // CLONING and READY
+  optional Failure last_failure = 4; // UNCONFIGURED after a failed clone; cleared by StartClone
+  optional Progress progress = 5;    // CLONING only
+}
+
+message Choice {
+  string workspace = 1;
+  string project = 2;
+  string view = 3;
+  string project_url = 4;            // https://<org>.<host>/workspaces/<ws>/projects/<p>/code
+}
+
+message Failure {
+  Reason reason = 1;
+  string message = 2;
+}
+
+message Progress {
+  string step = 1;
+  uint64 changes_done = 2;
+  uint64 changes_total = 3;
+}
+
+message GetSetupStateRequest {}
+
+message ListWorkspacesRequest {}
+
+message ListWorkspacesResponse {
+  Server server = 1;
+  repeated Workspace workspaces = 2; // sorted by slug
+}
+
+message Server {
+  string url = 1;                    // the server profile's URL
+  string org = 2;                    // the org slug
+  string identity = 3;               // the sidecar's identity's name
+}
+
+message Workspace {
+  string slug = 1;
+  string name = 2;
+  string visibility = 3;
+}
+
+message ListProjectsRequest {
+  string workspace = 1;
+}
+
+message ListProjectsResponse {
+  repeated Project projects = 1;     // sorted by slug
+}
+
+message Project {
+  string slug = 1;
+  string name = 2;
+  string default_view = 3;
+  string visibility = 4;
+  optional string description = 5;
+}
+
+message ListRemoteViewsRequest {
+  string workspace = 1;
+  string project = 2;
+}
+
+message ListRemoteViewsResponse {
+  string project_url = 1;
+  repeated RemoteView views = 2;     // sorted by name
+}
+
+message RemoteView {
+  string name = 1;
+  string scope = 2;                  // "shared" or "draft"
+  optional string parent = 3;
+  uint64 change_count = 4;
+}
+
+message StartCloneRequest {
+  string workspace = 1;
+  string project = 2;
+  string view = 3;
+}

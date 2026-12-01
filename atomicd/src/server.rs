@@ -12,9 +12,10 @@ use std::io;
 use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use atomic_repository::Repository;
-use libatomic::daemon::state::DaemonState;
+use libatomic::daemon::state::{DaemonState, RepoHandle};
 use libatomic::proto::daemon_service_server::DaemonServiceServer;
 use libatomic::proto::repository_mutation_service_server::RepositoryMutationServiceServer;
 use libatomic::proto::repository_query_service_server::RepositoryQueryServiceServer;
@@ -32,6 +33,8 @@ use crate::log::LogLayer;
 use crate::mutation::HostMutation;
 use crate::panic::CatchPanicLayer;
 use crate::query::HostQuery;
+use crate::setup::proto::setup_service_server::SetupServiceServer;
+use crate::setup::{HostSetup, LISTING_TIMEOUT};
 use crate::sync::HostSync;
 use crate::view::HostView;
 use crate::MAX_MESSAGE_BYTES;
@@ -92,8 +95,10 @@ pub struct Sidecar {
     listener: UnixListener,
     socket: OwnSocket,
     state: Arc<DaemonState>,
+    repository: Arc<RepoHandle>,
     root: PathBuf,
     identity: Arc<SidecarIdentity>,
+    listing_timeout: Duration,
 }
 
 /// The socket file a sidecar bound, told apart from any later file at the
@@ -154,14 +159,16 @@ pub fn bind(settings: &ServeSettings) -> Result<Sidecar, StartError> {
 
     // Register before the socket accepts a call (SD3).
     let state = Arc::new(DaemonState::new());
-    state.register(root.clone());
+    let repository = state.register(root.clone());
 
     Ok(Sidecar {
         listener,
         socket,
         state,
+        repository,
         root,
         identity,
+        listing_timeout: LISTING_TIMEOUT,
     })
 }
 
@@ -270,6 +277,13 @@ impl Sidecar {
         &self.root
     }
 
+    /// Bounds each setup listing call at `timeout` instead of
+    /// [`LISTING_TIMEOUT`] (docs/sidecar.md §12.4).
+    pub fn with_listing_timeout(mut self, timeout: Duration) -> Self {
+        self.listing_timeout = timeout;
+        self
+    }
+
     /// Serves until `shutdown` completes, then stops accepting, lets in-flight
     /// calls finish and removes the socket file.
     ///
@@ -284,10 +298,20 @@ impl Sidecar {
             listener,
             socket,
             state,
+            repository,
             root,
             identity,
+            listing_timeout,
         } = self;
 
+        let setup = SetupServiceServer::new(HostSetup::new(
+            identity.clone(),
+            repository,
+            root.clone(),
+            listing_timeout,
+        ))
+        .max_decoding_message_size(MAX_MESSAGE_BYTES)
+        .max_encoding_message_size(MAX_MESSAGE_BYTES);
         let daemon = DaemonServiceServer::new(HostDaemon::new(state.clone(), root))
             .max_decoding_message_size(MAX_MESSAGE_BYTES)
             .max_encoding_message_size(MAX_MESSAGE_BYTES);
@@ -322,6 +346,7 @@ impl Sidecar {
             .add_service(mutation)
             .add_service(view)
             .add_service(sync)
+            .add_service(setup)
             .serve_with_incoming_shutdown(UnixListenerStream::new(listener), shutdown)
             .await;
 
