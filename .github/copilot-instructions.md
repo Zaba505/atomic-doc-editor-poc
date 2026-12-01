@@ -15,6 +15,9 @@ go vet ./...
 go vet -tags interop ./...
 go test -race ./...
 test -z "$(gofmt -l .)"
+cargo fmt --manifest-path atomicd/Cargo.toml --check
+cargo clippy --manifest-path atomicd/Cargo.toml --locked --all-targets -- -D warnings
+cargo test --manifest-path atomicd/Cargo.toml --locked
 ```
 
 - Linting is `go vet` plus the `gofmt` check. The `gofmt` check fails when

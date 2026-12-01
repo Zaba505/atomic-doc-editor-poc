@@ -1,7 +1,9 @@
 name: CI
 
 # This workflow runs the verify list, the commands every change must pass
-# before it is pushed. The same list has three other copies:
+# before it is pushed. The list spans two jobs: `verify` runs the Go commands,
+# and `atomicd` runs the Rust commands for the sidecar in atomicd/, in the
+# list's order. The same list has three other copies:
 #
 #   - the Before you push section of CLAUDE.md;
 #   - the Before you push section of .github/copilot-instructions.md;
@@ -10,8 +12,9 @@ name: CI
 # Change all four copies together, in the same pull request, and keep the
 # commands in the same order in each.
 #
-# The job's name, `verify`, is the status check a ruleset or branch protection
-# requires. Renaming it breaks that requirement.
+# The jobs' names, `verify` and `atomicd`, are the status checks a ruleset or
+# branch protection requires (`atomicd` once the owner adds it). Renaming one
+# breaks that requirement.
 on:
   pull_request:
   push:
@@ -49,3 +52,40 @@ jobs:
         run: |
           gofmt -l .
           test -z "$(gofmt -l .)"
+
+  atomicd:
+    name: atomicd
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      # rustup installs the toolchain atomicd/rust-toolchain.toml pins, with
+      # its components. The commands run from the repository root, where that
+      # file does not apply, so RUSTUP_TOOLCHAIN carries the pin to them.
+      - name: Install the Rust toolchain
+        working-directory: atomicd
+        run: |
+          rustup toolchain install
+          echo "RUSTUP_TOOLCHAIN=$(rustup show active-toolchain | cut -d' ' -f1)" >> "$GITHUB_ENV"
+
+      - name: Cache the Cargo registry and atomicd/target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            atomicd/target/
+          key: atomicd-${{ runner.os }}-${{ hashFiles('atomicd/rust-toolchain.toml', 'atomicd/Cargo.lock') }}
+          restore-keys: |
+            atomicd-${{ runner.os }}-
+
+      - name: Check formatting
+        run: cargo fmt --manifest-path atomicd/Cargo.toml --check
+
+      - name: Lint
+        run: cargo clippy --manifest-path atomicd/Cargo.toml --locked --all-targets -- -D warnings
+
+      - name: Test
+        run: cargo test --manifest-path atomicd/Cargo.toml --locked

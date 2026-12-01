@@ -1,0 +1,24 @@
+//! atomicd serves libatomic's handlers on a Unix socket for one Atomic
+//! repository (docs/sidecar.md, section 3).
+//!
+//! libatomic owns the contract and every handler but carries no transport.
+//! This crate is that transport: it validates its settings, registers the one
+//! repository it serves, binds the socket and serves the generated tonic
+//! servers behind a logging layer and a panic layer.
+//!
+//! Everything the binary takes from the process (its arguments, its
+//! environment, its shutdown signal) comes into this library as an argument,
+//! so tests drive it in-process without touching the process's state.
+
+#![allow(clippy::result_large_err)]
+
+pub mod config;
+pub mod daemon;
+pub mod health;
+pub mod log;
+pub mod panic;
+pub mod server;
+
+/// The largest message, in bytes, any served service encodes or decodes:
+/// 64 MiB, the value `GetCapabilities` advertises.
+pub const MAX_MESSAGE_BYTES: usize = 64 * 1024 * 1024;
