@@ -1,0 +1,9 @@
+# The end-to-end tests' build context is the repository root. BuildKit reads
+# this file in place of the root .dockerignore for deploy/e2e/Dockerfile. The
+# image needs the Go module, tests included: go.mod, go.sum, cmd/ and
+# internal/.
+*
+!go.mod
+!go.sum
+!cmd
+!internal

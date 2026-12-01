@@ -1,4 +1,5 @@
-# The clone job's build context is deploy/clone/. The image needs only
-# clone.sh.
+# The clone job's build context is deploy/clone/. The images need only
+# clone.sh and, for the e2e-init target, e2e-init.sh.
 *
 !clone.sh
+!e2e-init.sh

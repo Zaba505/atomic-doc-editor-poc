@@ -3,26 +3,11 @@
 # owners line up (docs/sidecar.md §5.3). Use it on top of compose.yaml:
 #
 #   docker compose -f compose.yaml -f compose.podman.yaml up
-#   podman compose -f compose.yaml -f compose.podman.yaml up
-#
-# On a host that enforces SELinux, such as Fedora or RHEL, a container can't
-# read a bind mount whose files keep their host labels: the working copy and
-# ~/.atomic both come back "Permission denied". label=disable turns off SELinux
-# separation for these three containers. Relabelling the mounts with z instead
-# would permanently change the labels on the host's ~/.atomic and on every file
-# in the working copy, on every start. On a host without SELinux it does
-# nothing.
 
 services:
   clone:
     userns_mode: keep-id
-    security_opt:
-      - label=disable
   atomicd:
     userns_mode: keep-id
-    security_opt:
-      - label=disable
   editor:
     userns_mode: keep-id
-    security_opt:
-      - label=disable

@@ -27,6 +27,16 @@ var remoteNotConfigured = regexp.MustCompile(`\A[Rr]emote '[^']*' not found\z`)
 // "block" or "clock" do not count.
 var lockText = regexp.MustCompile(`(?i)\block(ed|s)?\b|already open`)
 
+// urlInText is a URL inside a REMOTE error's message, where libatomic
+// writes the remote's URL as it is configured, credentials included. It runs
+// to the next space, quote or angle bracket.
+var urlInText = regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.-]*://[^\s"'<>]*`)
+
+// connectFailure is how libatomic's message for a connection that failed
+// begins: RemoteError::ConnectionFailed, which it raises at the advertise
+// stage, the first that opens a connection.
+const connectFailure = "Failed to connect"
+
 // unreadableRemote is the Message of a REMOTE error whose JSON does not parse.
 // The text itself is never kept: it can hold the remote's URL.
 const unreadableRemote = "the sidecar reported a remote failure the editor could not read"
@@ -135,8 +145,14 @@ func classifyCode(e *repo.Error) repo.Kind {
 }
 
 // readRemote classifies a REMOTE error by the JSON after its prefix, and
-// replaces e.Message with the JSON's message field. JSON that does not parse
-// is RemoteRejected, with a fixed Message.
+// replaces e.Message with the JSON's message field, with every URL in it
+// redacted by [redactURLs]. JSON that does not parse is RemoteRejected, with
+// a fixed Message.
+//
+// A remote that can't be reached is Offline: stage "connect", or a
+// remote_error at stage "advertise" whose message begins "Failed to
+// connect". libatomic's connect stage only builds the HTTP client, so a
+// refused or unresolvable connection fails at advertise (§4.4).
 //
 // The verify stages are checked before the conflict variant: libatomic raises
 // verify-patch with variant "conflict", and that is a push the remote did not
@@ -147,11 +163,13 @@ func readRemote(e *repo.Error) repo.Kind {
 		e.Message = unreadableRemote
 		return repo.RemoteRejected
 	}
-	e.Message = f.Message
+	e.Message = redactURLs(f.Message)
 	switch {
 	case f.Variant == "authentication_failed":
 		return repo.Auth
 	case f.Stage == "connect":
+		return repo.Offline
+	case f.Stage == "advertise" && f.Variant == "remote_error" && strings.HasPrefix(f.Message, connectFailure):
 		return repo.Offline
 	case f.Stage == "verify" || f.Stage == "verify-union" || f.Stage == "verify-patch":
 		return repo.PushUnverified
@@ -161,6 +179,26 @@ func readRemote(e *repo.Error) repo.Kind {
 		return repo.RemoteNotFound
 	}
 	return repo.RemoteRejected
+}
+
+// redactURLs removes from every URL in s its userinfo, its query and its
+// fragment, any of which can hold a credential, and keeps the scheme, host
+// and path. The userinfo is everything up to the URL's last '@', wherever it
+// is, so that a password holding '/', '?', '#' or '@' is removed whole; a
+// path holding an '@' loses what comes before it, which is the safe way to
+// be wrong.
+func redactURLs(s string) string {
+	return urlInText.ReplaceAllStringFunc(s, func(u string) string {
+		i := strings.Index(u, "://") + len("://")
+		scheme, rest := u[:i], u[i:]
+		if at := strings.LastIndexByte(rest, '@'); at >= 0 {
+			rest = rest[at+1:]
+		}
+		if q := strings.IndexAny(rest, "?#"); q >= 0 {
+			rest = rest[:q]
+		}
+		return scheme + rest
+	})
 }
 
 // internalError is a call that succeeded with a response the client cannot
