@@ -42,10 +42,12 @@ const connectFailure = "Failed to connect"
 const unreadableRemote = "the sidecar reported a remote failure the editor could not read"
 
 // remoteFailure is the JSON a REMOTE error carries after its prefix. Its url
-// is never read: it is the remote's URL, which can hold credentials.
+// is the remote's URL, which can hold credentials: it is read only to remove
+// its userinfo from the message, and never kept.
 type remoteFailure struct {
 	Stage   string `json:"stage"`
 	Variant string `json:"variant"`
+	URL     string `json:"url"`
 	Message string `json:"message"`
 }
 
@@ -68,7 +70,7 @@ func decode(op string, err error) *repo.Error {
 	}
 	st, ok := status.FromError(err)
 	if !ok {
-		e.Message = err.Error()
+		e.Message = redactURLs(err.Error())
 		if errors.Is(err, context.DeadlineExceeded) {
 			e.Kind = repo.Timeout
 		}
@@ -98,6 +100,8 @@ func decode(op string, err error) *repo.Error {
 	default:
 		e.Kind = classifyCode(e)
 	}
+	// Any message can name a URL, not only REMOTE's, and the UI shows it.
+	e.Message = redactURLs(e.Message)
 	return e
 }
 
@@ -163,7 +167,7 @@ func readRemote(e *repo.Error) repo.Kind {
 		e.Message = unreadableRemote
 		return repo.RemoteRejected
 	}
-	e.Message = redactURLs(f.Message)
+	e.Message = redactURLs(hideUserinfo(f.Message, f.URL))
 	switch {
 	case f.Variant == "authentication_failed":
 		return repo.Auth
@@ -199,6 +203,28 @@ func redactURLs(s string) string {
 		}
 		return scheme + rest
 	})
+}
+
+// hideUserinfo replaces in message every occurrence of rawURL's userinfo,
+// and of its password alone, with "***". It catches what [redactURLs] can't
+// see: a URL in the message whose userinfo holds a quote or a space, which
+// ends the URL [urlInText] matches before it reaches the '@'.
+func hideUserinfo(message, rawURL string) string {
+	i := strings.Index(rawURL, "://")
+	if i < 0 {
+		return message
+	}
+	rest := rawURL[i+len("://"):]
+	at := strings.LastIndexByte(rest, '@')
+	if at <= 0 {
+		return message
+	}
+	userinfo := rest[:at]
+	message = strings.ReplaceAll(message, userinfo, "***")
+	if _, password, ok := strings.Cut(userinfo, ":"); ok && password != "" {
+		message = strings.ReplaceAll(message, password, "***")
+	}
+	return message
 }
 
 // internalError is a call that succeeded with a response the client cannot

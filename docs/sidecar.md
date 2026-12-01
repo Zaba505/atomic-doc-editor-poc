@@ -392,7 +392,7 @@ type Dialer interface {
 | `Resolve` (startup) | ResolveRepository | `path` = `DOCEDIT_WORKDIR` | `RepositoryRef`; `workspace.root_path`; `workspace.current_view.name` |
 | `Version` (startup) | GetCapabilities | — | `implementation_version` (e.g. `0.22.1`), `protocol_version` (2) [src] |
 | `Status` | Status | `repository` | `repo.Status`: `View` = `view`; `State` = base32 (RFC 4648, no padding) of `view_merkle`; `Entries` from `files` (below); `Clean` = no entries; `NeedsReindex`, `StaleIndexCount` |
-| `Tracked(p)` | Status | `options{path_filters:[p], include_untracked:true, include_ignored:true}` | An exact-path `UNTRACKED` entry means not tracked; any other entry, or none, means tracked [src]. SC13 confirmed it on a real repository for a tracked, a deleted, an untracked and an ignored file. |
+| `Tracked(p)` | Status | `options{path_filters:[p], include_untracked:true, include_ignored:true}` | An exact-path `UNTRACKED` entry means not tracked; any other entry, or none, means tracked [src]. With `include_ignored`, an ignored file also comes back as `UNTRACKED`, so it is not tracked either. SC13 confirmed both on a real repository, for a tracked, a deleted, an untracked and an ignored file. |
 | `Views` | ListViews | `repository` | `repo.ViewList` with `Source = "local"`: `name`, `scope`, `parent`, `change_count`, `own_change_count`, `inherited_change_count`, `current`; `State` = base32 of `head`; `SetID` nil |
 | `Remotes` | ListRemotes | `repository` | `[]repo.Remote` from `{name, url, default}`, with the URL parsed by `ParseRemoteURL` |
 | `Record` | Record | `paths`, `message`, `meta.request_id`, `expected.merkle_root` = the `view_merkle` of the Status read in the same critical section (SD15) | `repo.Change` from `change{hash, message, authors}`. `has_signature = false` is an error (§4.4) |
@@ -441,9 +441,11 @@ prefix into `repo.Error{Op, Kind, Code, Message}`. `Stages`, `Hint` and `Exit` s
 | the sidecar's own refusals (`PERMISSION_DENIED`, `FAILED_PRECONDITION` without a prefix) | `Internal`, with the message shown |
 | anything else | `Internal` |
 
-A `REMOTE` error's `url` field is never read. Its `message` can hold the same URL, as the
-connect failure's does, so every URL in it loses its userinfo, query and fragment before it
-becomes `Message`; the cause keeps only that redacted text.
+A `REMOTE` error's `url` field is never kept. Its `message` can hold the same URL, as the
+connect failure's does, so every occurrence of the `url`'s userinfo, and of its password, is
+replaced in the message, and every URL in it loses its userinfo, query and fragment, before it
+becomes `Message`; the cause keeps only that redacted text. Every other `Message` has its URLs
+redacted the same way.
 
 The UI shows `Message` HTML-escaped, as design.md D16 does. Logs never contain it.
 

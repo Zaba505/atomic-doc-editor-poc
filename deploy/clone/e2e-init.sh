@@ -54,10 +54,9 @@ case $workcopy in
 */*) fail "DOCEDIT_WORKCOPY must be a folder name, not a path: '$workcopy' contains '/'" ;;
 . | ..) fail "DOCEDIT_WORKCOPY must be a folder name, not '$workcopy'" ;;
 esac
-case $config in
-/?*) ;;
-*) fail "ATOMIC_CONFIG_DIR must be an absolute path, not '$config'" ;;
-esac
+# Both folders are emptied as root below, so each must be exactly the volume
+# compose.e2e.yaml mounts.
+[ "$config" = /atomic-config ] || fail "ATOMIC_CONFIG_DIR must be /atomic-config, the volume compose.e2e.yaml mounts, not '$config'"
 
 # 1. As root: empty both volumes, left over from an earlier run, and give
 # them to the user. Then run this script again as that user.

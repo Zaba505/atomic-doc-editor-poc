@@ -343,7 +343,8 @@ func TestE2E_DirtySwitch(t *testing.T) {
 func TestE2E_Remotes(t *testing.T) {
 	e := newE2EEnv(t)
 	r := e.resolve(t)
-	want, err := repo.ParseProjectURL(originURL)
+	// The parser Remotes itself uses.
+	want, err := repo.ParseRemoteURL(originURL)
 	require.NoError(t, err)
 
 	remotes, err := r.Remotes(t.Context())
