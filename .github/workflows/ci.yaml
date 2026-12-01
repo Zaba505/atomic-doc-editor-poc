@@ -53,6 +53,11 @@ jobs:
       - name: Vet
         run: go vet ./...
 
+      # The end-to-end tests (internal/atomicrpc/e2e_test.go) build only with
+      # the e2e tag; the images job runs them.
+      - name: Vet the end-to-end tests
+        run: go vet -tags e2e ./...
+
       - name: Test
         run: go test -race ./...
 
@@ -139,13 +144,14 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
 
-      - name: Check clone.sh
-        run: shellcheck --shell=sh deploy/clone/clone.sh
+      - name: Check clone.sh and e2e-init.sh
+        run: shellcheck --shell=sh deploy/clone/clone.sh deploy/clone/e2e-init.sh
 
       - name: Check the Compose files
         run: |
           docker compose --env-file deploy/compose.env.example config --quiet
           docker compose --env-file deploy/compose.env.example -f compose.yaml -f compose.podman.yaml config --quiet
+          docker compose --env-file deploy/compose.env.example -f compose.yaml -f compose.e2e.yaml config --quiet
 
       - name: Set up BuildKit
         uses: docker/setup-buildx-action@v4
@@ -192,3 +198,22 @@ jobs:
           version=$(docker run --rm --entrypoint atomic clone:ci --version)
           echo "$version"
           test "$version" = "atomic 0.22.1"
+
+      # The end-to-end tests (compose.e2e.yaml, docs/sidecar.md §9), on the
+      # images just built: BuildKit's cache from the steps above serves
+      # Compose's --build. compose.yaml requires its variables, so the example
+      # .env stands in for them; compose.e2e.yaml mounts none of its host
+      # folders. The step fails when the tests do.
+      - name: Run the end-to-end tests
+        run: |
+          cp deploy/compose.env.example .env
+          export DOCEDIT_UID="$(id -u)" DOCEDIT_GID="$(id -g)"
+          status=0
+          docker compose -f compose.yaml -f compose.e2e.yaml up --build --abort-on-container-exit --exit-code-from e2e || status=$?
+          if [ "$status" -ne 0 ]; then
+            echo "::group::init's output"
+            docker compose -f compose.yaml -f compose.e2e.yaml logs --no-color init || :
+            echo "::endgroup::"
+          fi
+          docker compose -f compose.yaml -f compose.e2e.yaml down --volumes || :
+          exit "$status"

@@ -1,0 +1,104 @@
+# The end-to-end tests (docs/sidecar.md §9, SC13): the real sidecar on a real
+# repository, called by the Go client from another container, as the editor
+# calls it. Use it on top of compose.yaml:
+#
+#   docker compose -f compose.yaml -f compose.e2e.yaml up --build --abort-on-container-exit --exit-code-from e2e
+#
+# The command exits with the tests' status.
+#
+#   1. init replaces clone. It makes a throwaway identity and a local
+#      repository in two named volumes, from empty, on every run
+#      (deploy/clone/e2e-init.sh).
+#   2. atomicd, the sidecar, starts once init has succeeded, on those volumes.
+#   3. e2e runs `go test -race -tags e2e -count=1 ./...` once the sidecar is
+#      healthy. The tests are internal/atomicrpc/e2e_test.go.
+#
+# The editor doesn't run, nothing is published on the host, and no container
+# has a network: the client reaches the sidecar over the socket volume. Only
+# the build needs the network.
+#
+# compose.yaml requires its variables even for the services this file
+# replaces, so set them as for `docker compose up`, in .env or the
+# environment; deploy/compose.env.example will do. Only DOCEDIT_UID,
+# DOCEDIT_GID and DOCEDIT_WORKCOPY are used. Nothing here mounts
+# DOCEDIT_HOST_WORKSPACE, ATOMIC_HOST_CONFIG or any other host folder.
+#
+# init's own output isn't attached, because --abort-on-container-exit would
+# otherwise stop everything when it finishes. Read it with
+# `docker compose -f compose.yaml -f compose.e2e.yaml logs init`.
+
+services:
+  clone: !reset null
+  editor: !reset null
+
+  init:
+    build:
+      context: deploy/clone
+      target: e2e-init
+    # Root only long enough to give the volumes to DOCEDIT_UID; the script
+    # runs everything else as that user.
+    user: "0:0"
+    attach: false
+    network_mode: none
+    environment:
+      ATOMIC_CONFIG_DIR: /atomic-config
+      DOCEDIT_UID: ${DOCEDIT_UID:?set DOCEDIT_UID to your user ID (id -u)}
+      DOCEDIT_GID: ${DOCEDIT_GID:?set DOCEDIT_GID to your group ID (id -g)}
+      DOCEDIT_WORKCOPY: ${DOCEDIT_WORKCOPY:-project}
+      # atomic writes nothing outside the volumes; a home it can't write to
+      # makes sure of it.
+      HOME: /nonexistent
+    volumes:
+      - type: volume
+        source: e2e-workspace
+        target: /workspace
+      - type: volume
+        source: e2e-atomic-config
+        target: /atomic-config
+
+  atomicd:
+    depends_on: !override
+      init:
+        condition: service_completed_successfully
+    network_mode: none
+    environment:
+      # The store's default identity, e2e, signs: never one named in .env.
+      ATOMICD_IDENTITY: ""
+    # The same mount points as compose.yaml, on the named volumes.
+    volumes: !override
+      - type: volume
+        source: e2e-workspace
+        target: /workspace
+      - type: volume
+        source: e2e-atomic-config
+        target: /atomic-config
+        read_only: true
+      - type: volume
+        source: atomicd-socket
+        target: /run/atomicd
+
+  e2e:
+    build:
+      context: .
+      dockerfile: deploy/e2e/Dockerfile
+    user: "${DOCEDIT_UID:?set DOCEDIT_UID to your user ID (id -u)}:${DOCEDIT_GID:?set DOCEDIT_GID to your group ID (id -g)}"
+    depends_on:
+      atomicd:
+        condition: service_healthy
+    network_mode: none
+    environment:
+      DOCEDIT_ATOMICD_SOCKET: /run/atomicd/atomicd.sock
+      DOCEDIT_WORKDIR: /workspace/${DOCEDIT_WORKCOPY:-project}
+    volumes:
+      - type: volume
+        source: e2e-workspace
+        target: /workspace
+      - type: volume
+        source: atomicd-socket
+        target: /run/atomicd
+
+volumes:
+  # The working copy and the identity init makes. Only the e2e stack mounts
+  # them.
+  e2e-workspace:
+  e2e-atomic-config:

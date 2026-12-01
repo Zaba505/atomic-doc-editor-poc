@@ -319,7 +319,7 @@ method path, because tonic strips it before interceptors run [src]. For each req
 
 1. **Peer UID.** `UdsConnectInfo.peer_cred.uid()` must equal the sidecar's effective UID, else
    `PERMISSION_DENIED` [src]. Only the UID is compared: across containers the PID can read as 0
-   (UNVERIFIED; SC13 is the first story to run the check across containers).
+   (UNVERIFIED; SC13's end-to-end tests pass the check from another container with the same UID).
 2. **Allowlist.** The path must be in §3.3's table.
 3. **Contract version.** Every method except Health and GetCapabilities needs
    `x-atomic-contract-version: 2`, else `FAILED_PRECONDITION` with message
@@ -472,7 +472,7 @@ type Dialer interface {
 | `Resolve` (startup) | ResolveRepository | `path` = `DOCEDIT_WORKDIR` | `RepositoryRef`; `workspace.root_path`; `workspace.current_view.name` |
 | `Version` (startup) | GetCapabilities | — | `implementation_version` (e.g. `0.22.1`), `protocol_version` (2) [src] |
 | `Status` | Status | `repository` | `repo.Status`: `View` = `view`; `State` = base32 (RFC 4648, no padding) of `view_merkle`; `Entries` from `files` (below); `Clean` = no entries; `NeedsReindex`, `StaleIndexCount` |
-| `Tracked(p)` | Status | `options{path_filters:[p], include_untracked:true, include_ignored:true}` | An exact-path `UNTRACKED` entry means not tracked; any other entry, or none, means tracked [src]. UNVERIFIED; SC13 confirms it against a real repository. |
+| `Tracked(p)` | Status | `options{path_filters:[p], include_untracked:true, include_ignored:true}` | An exact-path `UNTRACKED` entry means not tracked; any other entry, or none, means tracked [src]. With `include_ignored`, an ignored file also comes back as `UNTRACKED`, so it is not tracked either. SC13 confirmed both on a real repository, for a tracked, a deleted, an untracked and an ignored file. |
 | `Views` | ListViews | `repository` | `repo.ViewList` with `Source = "local"`: `name`, `scope`, `parent`, `change_count`, `own_change_count`, `inherited_change_count`, `current`; `State` = base32 of `head`; `SetID` nil |
 | `Remotes` | ListRemotes | `repository` | `[]repo.Remote` from `{name, url, default}`, with the URL parsed by `ParseRemoteURL` |
 | `Record` | Record | `paths`, `message`, `meta.request_id`, `expected.merkle_root` = the `view_merkle` of the Status read in the same critical section (SD15) | `repo.Change` from `change{hash, message, authors}`. `has_signature = false` is an error (§4.4) |
@@ -514,12 +514,18 @@ prefix into `repo.Error{Op, Kind, Code, Message}`. `Stages`, `Hint` and `Exit` s
 | `PRECONDITION_FAILED` "unrecorded changes" | `UnrecordedChanges` |
 | `VIEW` "already exists" / "not found" | `ViewExists` / `ViewNotFound` (`VIEW` arrives as `PermissionDenied`) [src] |
 | `INVALID_ARGUMENT` | `InvalidArgument` |
-| `REMOTE` | by the JSON after the prefix, `{"stage","variant","url","message"}` [src]: variant `authentication_failed` → `Auth`; stage `connect` → `Offline`; variant `conflict` → `Diverged`; stages `verify`, `verify-union`, `verify-patch` → `PushUnverified`; a `remote_error` whose message says not found → `RemoteNotFound`; otherwise `RemoteRejected` |
+| `REMOTE` | by the JSON after the prefix, `{"stage","variant","url","message"}` [src]: variant `authentication_failed` → `Auth`; stage `connect`, or a `remote_error` at stage `advertise` whose message begins "Failed to connect" → `Offline` (libatomic's connect stage only builds the HTTP client, so a refused connection fails at advertise; SC13 observed it); variant `conflict` → `Diverged`; stages `verify`, `verify-union`, `verify-patch` → `PushUnverified`; a `remote_error` whose message says not found → `RemoteNotFound`; otherwise `RemoteRejected` |
 | `NOT_FOUND` "remote 'origin' not found" | `RemoteNotConfigured` |
 | gRPC `Unauthenticated`: the sidecar's own push-credential check found no usable key (`auth_status` in `libatomic/src/local.rs`) [src] | `Auth` |
 | Record succeeded with `has_signature = false` | `Internal`, message "the sidecar recorded an unsigned change" |
 | the sidecar's own refusals (`PERMISSION_DENIED`, `FAILED_PRECONDITION` without a prefix) | `Internal`, with the message shown |
 | anything else | `Internal` |
+
+A `REMOTE` error's `url` field is never kept. Its `message` can hold the same URL, as the
+connect failure's does, so every occurrence of the `url`'s userinfo, and of its password, is
+replaced in the message, and every URL in it loses its userinfo, query and fragment, before it
+becomes `Message`; the cause keeps only that redacted text. Every other `Message` has its URLs
+redacted the same way.
 
 The UI shows `Message` HTML-escaped, as design.md D16 does. Logs never contain it.
 
@@ -703,7 +709,7 @@ had to build or work around, because Atomic doesn't provide it.
 | W13 | `GetCapabilities.methods` omits every SyncService method and GetChange. | Clients can't use it for discovery; the client hard-codes the method list. |
 | W14 | The protos have no `go_package`, and there are no Go bindings. | Vendor and generate with managed mode (SD9). |
 | W15 | The contract says Record's `expected`, Push's `expected` and CreateView's `base_snapshot` are required, but the handlers ignore all three (Record checks `expected` only when present). | The editor sends Record's fence itself (SD15); the other two are documented as unchecked. |
-| W16 | `GetChange` leaves `signatures` empty, even with `includes.signatures = true`; only `has_signature` says a change is signed. | The sidecar's tests read the signature from the change itself, which `includes.metadata` returns as `change_bundle` (§3.8). |
+| W16 | `GetChange` leaves `signatures` empty, even with `includes.signatures = true`; only `has_signature` says a change is signed. | The sidecar's tests read the signature from the change itself, which `includes.metadata` returns as `change_bundle` (§3.8). The end-to-end tests (SC13) take `has_signature = true` as the signature, and don't decode the bundle. |
 | W17 | No RPC lists workspaces or projects. The management client, `StorageClient`, is public in `atomic-remote`, but resolving which server, org and identity to use (`build_client_with_org`) lives only in the CLI [src]. | atomicd repeats the CLI's resolution, about 60 lines, over `atomic-config` and `atomic-remote` (§12.4). |
 | W18 | The CLI's clone is about 1,400 lines in a binary-only crate, and its library pieces aren't composed anywhere else; when the requested view is missing it makes an empty view and succeeds. | atomicd ports the atomic-api path, and refuses a view the remote doesn't list (§12.5). |
 

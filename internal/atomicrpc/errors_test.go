@@ -2,6 +2,7 @@ package atomicrpc_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"testing"
@@ -68,6 +69,11 @@ func TestDecode(t *testing.T) {
 		{"REMOTE authentication failed", remote("advertise", "authentication_failed", "https://tenant.atomic.storage/x"), repo.Auth, "REMOTE", "https://tenant.atomic.storage/x"},
 		{"REMOTE authentication failed at connect", remote("connect", "authentication_failed", "u"), repo.Auth, "REMOTE", "u"},
 		{"REMOTE connect", remote("connect", "remote_error", "Failed to connect: refused"), repo.Offline, "REMOTE", "Failed to connect: refused"},
+		{"REMOTE refused connection at advertise", remote("advertise", "remote_error", "Failed to connect: Failed to connect to remote: https://user:secret@127.0.0.1:1/workspaces/w/projects/p"), repo.Offline, "REMOTE", "Failed to connect: Failed to connect to remote: https://127.0.0.1:1/workspaces/w/projects/p"},
+		{"REMOTE other remote_error at advertise", remote("advertise", "remote_error", "Request timed out after 30 seconds"), repo.RemoteRejected, "REMOTE", "Request timed out after 30 seconds"},
+		{"REMOTE connect failure text in another variant at advertise", remote("advertise", "missing_dependency", "Failed to connect"), repo.RemoteRejected, "REMOTE", "Failed to connect"},
+		{"REMOTE connect failure text at send", remote("send", "remote_error", "Failed to connect: Failed to connect to remote: https://h/x"), repo.RemoteRejected, "REMOTE", "Failed to connect: Failed to connect to remote: https://h/x"},
+		{"REMOTE authentication failed with credentials in the url", remote("advertise", "authentication_failed", "https://user:secret@tenant.atomic.storage/x?token=secret#secret"), repo.Auth, "REMOTE", "https://tenant.atomic.storage/x"},
 		{"REMOTE conflict", remote("advertise", "conflict", "State mismatch: remote is at A, requested B"), repo.Diverged, "REMOTE", "State mismatch: remote is at A, requested B"},
 		{"REMOTE conflict at send", remote("send", "conflict", "State mismatch"), repo.Diverged, "REMOTE", "State mismatch"},
 		{"REMOTE verify", remote("verify", "remote_error", "Request timed out after 30 seconds"), repo.PushUnverified, "REMOTE", "Request timed out after 30 seconds"},
@@ -92,6 +98,7 @@ func TestDecode(t *testing.T) {
 
 		// Anything else.
 		{"INTERNAL", status.Error(codes.Internal, "atomic:INTERNAL: bug"), repo.Internal, "INTERNAL", "bug"},
+		{"INTERNAL naming a URL with credentials", status.Error(codes.Internal, "atomic:INTERNAL: fetching https://u:secret@h/x?t=secret failed"), repo.Internal, "INTERNAL", "fetching https://h/x failed"},
 		{"panic caught by the sidecar", status.Error(codes.Internal, "atomicd: the handler panicked"), repo.Internal, "", "atomicd: the handler panicked"},
 		{"Unimplemented", status.Error(codes.Unimplemented, "unknown method"), repo.Internal, "", "unknown method"},
 		{"Canceled", status.Error(codes.Canceled, "context canceled"), repo.Internal, "", "context canceled"},
@@ -119,6 +126,68 @@ func TestDecode(t *testing.T) {
 				require.Same(t, tt.err, got.Err)
 			}
 			require.NotContains(t, got.Message, "secret", "the REMOTE JSON's url is dropped")
+		})
+	}
+}
+
+// TestDecode_redactsURLsInMessage shows that no URL in a REMOTE error's
+// message keeps its userinfo, query or fragment, in Message, Error() or the
+// cause. Message is what the error page shows.
+func TestDecode_redactsURLsInMessage(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name, message, want string
+	}{
+		{"name and password", "Failed to connect to remote: https://user:secret@h:8443/workspaces/w/projects/p", "Failed to connect to remote: https://h:8443/workspaces/w/projects/p"},
+		{"password only", "at https://:secret@h/x.", "at https://h/x."},
+		{"name only", "at https://secret@h/x", "at https://h/x"},
+		{"password with a slash", "at https://user:se/cret@h/x", "at https://h/x"},
+		{"password with an at sign", "at https://user:se@cret@h/x", "at https://h/x"},
+		{"password with a question mark", "at https://user:se?cret@h/x", "at https://h/x"},
+		{"password with a hash", "at https://user:se#cret@h/x", "at https://h/x"},
+		{"query and fragment", "at https://h/x?token=secret#secret", "at https://h/x"},
+		{"two URLs", "https://a:secret@h/x then http://b:secret@g/y", "https://h/x then http://g/y"},
+		{"quoted", `remote "https://u:secret@h/x" refused`, `remote "https://h/x" refused`},
+		{"no URL", "Remote returned 'not found' for the project.", "Remote returned 'not found' for the project."},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			got := atomicrpc.Decode("push", remote("send", "remote_error", tt.message))
+			require.Equal(t, tt.want, got.Message)
+			require.NotContains(t, got.Message, "secret")
+			require.NotContains(t, got.Error(), "secret")
+			require.NotContains(t, fmt.Sprintf("%v %+v", got, got.Err), "secret")
+		})
+	}
+}
+
+// TestDecode_hidesTheRemotesUserinfo shows that the userinfo of the REMOTE
+// JSON's url never reaches Message, even where the message's copy of the URL
+// has a quote or a space in its userinfo, which ends the URL before its '@'.
+func TestDecode_hidesTheRemotesUserinfo(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name, url, message, want string
+	}{
+		{"quote in the password", "https://user:pa'secret@h/x", "Failed to connect to remote: https://user:pa'secret@h/x", "Failed to connect to remote: https://h/x"},
+		{"space in the password", "https://user:pa secret@h/x", "Failed to connect to remote: https://user:pa secret@h/x", "Failed to connect to remote: https://h/x"},
+		{"double quote in the password", `https://user:pa"secret@h/x`, `Failed to connect to remote: https://user:pa"secret@h/x`, "Failed to connect to remote: https://h/x"},
+		{"password alone", "https://user:secret@h/x", "Failed to connect: the password secret was refused", "Failed to connect: the password *** was refused"},
+		{"url without userinfo", "https://h/x", "Failed to connect to remote: https://h/x", "Failed to connect to remote: https://h/x"},
+		{"url that is not a URL", "h", "Failed to connect: h", "Failed to connect: h"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			b, err := json.Marshal(map[string]string{"stage": "advertise", "variant": "remote_error", "url": tt.url, "message": tt.message})
+			require.NoError(t, err)
+			got := atomicrpc.Decode("push", status.Error(codes.InvalidArgument, "atomic:REMOTE: "+string(b)))
+			require.Equal(t, repo.Offline, got.Kind)
+			require.Equal(t, tt.want, got.Message)
+			require.NotContains(t, got.Message, "secret")
+			require.NotContains(t, got.Error(), "secret")
+			require.NotContains(t, fmt.Sprintf("%v %+v", got, got.Err), "secret")
 		})
 	}
 }
