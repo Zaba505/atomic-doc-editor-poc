@@ -19,6 +19,7 @@ pub mod daemon;
 pub mod health;
 pub mod log;
 pub mod panic;
+pub mod query;
 pub mod repository;
 pub mod server;
 pub mod sync;

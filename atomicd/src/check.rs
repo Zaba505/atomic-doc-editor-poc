@@ -510,6 +510,77 @@ mod tests {
         assert_eq!(text.lines().count(), 1, "{text}");
     }
 
+    /// A method, its metadata, how far the sidecar's UID is from the peer's,
+    /// and the check expected to refuse it.
+    type RefusalCase = (
+        &'static str,
+        &'static [(&'static str, &'static str)],
+        u32,
+        &'static str,
+    );
+
+    #[tokio::test]
+    async fn every_refusal_is_logged_with_its_method_and_check() {
+        let shutdown = "/atomic.DaemonService/Shutdown";
+        let cases: [RefusalCase; 4] = [
+            (
+                STATUS,
+                &[(CONTRACT_VERSION_KEY, CONTRACT_VERSION)],
+                1,
+                "peer-uid",
+            ),
+            (
+                shutdown,
+                &[(CONTRACT_VERSION_KEY, CONTRACT_VERSION)],
+                0,
+                "allowlist",
+            ),
+            (
+                STATUS,
+                // Distinctive enough that finding it in the log means it was logged.
+                &[(CONTRACT_VERSION_KEY, "1-not-for-the-logs")],
+                0,
+                "contract-version",
+            ),
+            (
+                STATUS,
+                &[
+                    (CONTRACT_VERSION_KEY, CONTRACT_VERSION),
+                    ("x-atomic-sandbox-token-bin", "c2VjcmV0"),
+                ],
+                0,
+                "credentials",
+            ),
+        ];
+        for (method, metadata, uid_offset, check) in cases {
+            let captured = Captured::default();
+            let _guard = tracing::subscriber::set_default(subscriber(&captured));
+            let mut builder = http::Request::builder().uri(method);
+            for (key, value) in metadata {
+                builder = builder.header(*key, *value);
+            }
+            let mut request = builder.body(()).unwrap();
+            request.extensions_mut().insert(peer().await);
+            let reached = Arc::new(AtomicBool::new(false));
+            CheckLayer::new(effective_uid().wrapping_add(uid_offset))
+                .layer(handler(reached.clone()))
+                .oneshot(request)
+                .await
+                .unwrap();
+
+            assert!(!reached.load(Ordering::SeqCst), "{check}: handler reached");
+            let text = captured.text();
+            assert!(text.contains(&format!("method={method}")), "{text}");
+            assert!(text.contains(&format!("check=\"{check}\"")), "{text}");
+            for (_, value) in metadata {
+                if *value != CONTRACT_VERSION {
+                    assert!(!text.contains(value), "{text}");
+                }
+            }
+            assert_eq!(text.lines().count(), 1, "{text}");
+        }
+    }
+
     #[tokio::test]
     async fn a_call_without_peer_credentials_is_refused() {
         let reached = Arc::new(AtomicBool::new(false));

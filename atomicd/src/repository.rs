@@ -1,11 +1,12 @@
 //! The guard [`HostView`](crate::view::HostView) and
-//! [`HostSync`](crate::sync::HostSync) put in front of every handler
+//! [`HostSync`](crate::sync::HostSync) put in front of every handler, and
+//! [`HostQuery`](crate::query::HostQuery) in front of `GetChange`
 //! (docs/sidecar.md SD2, W8, B2).
 //!
-//! ViewImpl's and SyncImpl's handlers `unwrap()` the request's `repository`,
-//! so a request without one panics the handler. The panic layer would turn
-//! that into `INTERNAL`; this guard answers `INVALID_ARGUMENT` first, which
-//! tells the caller what it did wrong.
+//! ViewImpl's and SyncImpl's handlers, and QueryImpl's `GetChange`, `unwrap()`
+//! the request's `repository`, so a request without one panics the handler.
+//! The panic layer would turn that into `INTERNAL`; this guard answers
+//! `INVALID_ARGUMENT` first, which tells the caller what it did wrong.
 
 use libatomic::daemon::state::domain_status;
 use libatomic::proto::{ErrorCode, RepositoryRef};

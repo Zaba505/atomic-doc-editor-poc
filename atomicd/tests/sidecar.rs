@@ -34,9 +34,10 @@ use libatomic::proto::sandbox_service_client::SandboxServiceClient;
 use libatomic::proto::sync_service_client::SyncServiceClient;
 use libatomic::proto::view_service_client::ViewServiceClient;
 use libatomic::proto::{
-    CompactDatabaseRequest, GetCapabilitiesRequest, HealthRequest, ListRemotesRequest,
-    ListViewsRequest, ManageRemotesRequest, OpenSandboxRequest, PullChangesRequest, RepositoryRef,
-    ResolveRepositoryRequest, ServingStatus, ShutdownRequest, StatusRequest,
+    CompactDatabaseRequest, GetCapabilitiesRequest, GetChangeRequest, HealthRequest,
+    ListRemotesRequest, ListViewsRequest, ManageRemotesRequest, OpenSandboxRequest,
+    PullChangesRequest, RepositoryRef, ResolveRepositoryRequest, ServingStatus, ShutdownRequest,
+    StatusRequest,
 };
 use serial_test::serial;
 use tempfile::TempDir;
@@ -287,8 +288,9 @@ async fn status_and_list_views_name_the_same_current_view() {
     running.stop().await;
 }
 
-/// B2 (docs/sidecar.md §7): ListViews and ListRemotes without a repository
-/// would panic the handler. HostView and HostSync refuse them first with
+/// B2 (docs/sidecar.md §7): ListViews, ListRemotes and GetChange without a
+/// repository would panic the handler. HostView, HostSync and HostQuery refuse
+/// them first with
 /// INVALID_ARGUMENT, and the connection carries on. The panic layer still
 /// catches any other panic; its own test is in `src/panic.rs`.
 #[tokio::test]
@@ -310,6 +312,13 @@ async fn a_request_without_a_repository_is_invalid_argument_and_the_channel_surv
 
     let status = SyncServiceClient::new(running.channel.clone())
         .list_remotes(versioned(ListRemotesRequest { repository: None }))
+        .await
+        .unwrap_err();
+    assert_eq!(status.code(), Code::InvalidArgument);
+    assert_eq!(status.message(), required);
+
+    let status = RepositoryQueryServiceClient::new(running.channel.clone())
+        .get_change(versioned(GetChangeRequest::default()))
         .await
         .unwrap_err();
     assert_eq!(status.code(), Code::InvalidArgument);

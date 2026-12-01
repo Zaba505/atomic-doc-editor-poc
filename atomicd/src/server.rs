@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use atomic_repository::Repository;
-use libatomic::daemon::services::{MutationImpl, QueryImpl};
+use libatomic::daemon::services::MutationImpl;
 use libatomic::daemon::state::DaemonState;
 use libatomic::proto::daemon_service_server::DaemonServiceServer;
 use libatomic::proto::repository_mutation_service_server::RepositoryMutationServiceServer;
@@ -29,6 +29,7 @@ use crate::config::{ServeSettings, REPOSITORY_VAR, SOCKET_VAR};
 use crate::daemon::HostDaemon;
 use crate::log::LogLayer;
 use crate::panic::CatchPanicLayer;
+use crate::query::HostQuery;
 use crate::sync::HostSync;
 use crate::view::HostView;
 use crate::MAX_MESSAGE_BYTES;
@@ -267,11 +268,9 @@ impl Sidecar {
         let daemon = DaemonServiceServer::new(HostDaemon::new(state.clone(), root))
             .max_decoding_message_size(MAX_MESSAGE_BYTES)
             .max_encoding_message_size(MAX_MESSAGE_BYTES);
-        let query = RepositoryQueryServiceServer::new(QueryImpl {
-            state: state.clone(),
-        })
-        .max_decoding_message_size(MAX_MESSAGE_BYTES)
-        .max_encoding_message_size(MAX_MESSAGE_BYTES);
+        let query = RepositoryQueryServiceServer::new(HostQuery::new(state.clone()))
+            .max_decoding_message_size(MAX_MESSAGE_BYTES)
+            .max_encoding_message_size(MAX_MESSAGE_BYTES);
         let mutation = RepositoryMutationServiceServer::new(MutationImpl {
             state: state.clone(),
         })
