@@ -18,6 +18,11 @@ description = "Serves libatomic's handlers on a Unix socket for one Atomic repos
 # lockfile at this commit, and every build uses --locked.
 libatomic = { git = "https://github.com/atomicdotdev/atomic", rev = "bf9893adb57dccbaa8f7e14277e02d060d74bf53" }
 atomic-repository = { git = "https://github.com/atomicdotdev/atomic", rev = "bf9893adb57dccbaa8f7e14277e02d060d74bf53" }
+# The identity store and the signer's DID, for signing records (SD4, SD5), and
+# the change header the copied Record handler builds (docs/sidecar.md §3.5).
+atomic-identity = { git = "https://github.com/atomicdotdev/atomic", rev = "bf9893adb57dccbaa8f7e14277e02d060d74bf53" }
+atomic-canonical = { git = "https://github.com/atomicdotdev/atomic", rev = "bf9893adb57dccbaa8f7e14277e02d060d74bf53" }
+atomic-core = { git = "https://github.com/atomicdotdev/atomic", rev = "bf9893adb57dccbaa8f7e14277e02d060d74bf53" }
 
 # The gRPC crates must be the ones libatomic uses, or the generated traits
 # don't line up. Every other version below is the one Atomic's Cargo.lock holds.

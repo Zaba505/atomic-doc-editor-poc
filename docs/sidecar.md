@@ -105,7 +105,7 @@ signing identity, and a socket between them that carries only the official contr
 
 | # | Decision | Why |
 |---|---|---|
-| SD1 | The sidecar is a separate Cargo workspace in `atomicd/`. It depends on `libatomic`, `atomic-repository`, `atomic-remote`, `atomic-identity` and `atomic-canonical` as git dependencies pinned to `rev = "bf9893a…"`. Its `Cargo.lock` is seeded from Atomic's, and every build uses `--locked`. | libatomic isn't on crates.io (`libatomic/README.md`). A git dependency works: Atomic has no `[patch]` sections, no `.cargo/` config and no `links` [src]. Without Atomic's lockfile about 550 crates would resolve fresh, and atomic-core implements a redb trait against an exact redb version [src]. |
+| SD1 | The sidecar is a separate Cargo workspace in `atomicd/`. It depends on `libatomic`, `atomic-repository`, `atomic-remote`, `atomic-identity`, `atomic-canonical` and `atomic-core` as git dependencies pinned to `rev = "bf9893a…"`. Its `Cargo.lock` is seeded from Atomic's, and every build uses `--locked`. | libatomic isn't on crates.io (`libatomic/README.md`). A git dependency works: Atomic has no `[patch]` sections, no `.cargo/` config and no `links` [src]. Without Atomic's lockfile about 550 crates would resolve fresh, and atomic-core implements a redb trait against an exact redb version [src]. |
 | SD2 | The release profile **never** uses `panic = "abort"`, and a panic-catching layer turns a handler panic into `INTERNAL`. | About 57 handler sites `unwrap()` the request's `repository`; ViewImpl and SyncImpl don't guard it [src]. With abort, one malformed request would stop the process. |
 | SD3 | One sidecar serves **one** repository. It registers that repository at startup and refuses `ResolveRepository` for any other path. | The repository registry is in memory and fails closed on IDs it hasn't seen [src]. Registering at startup keeps the client's `RepositoryRef` valid across sidecar restarts (IDs are blake3 of the canonical root) [src]. One working copy per sidecar is also the agent-farm shape. |
 | SD4 | **The sidecar owns the identity.** It loads one identity at startup (`--identity`, else the store's default) and refuses to start without a usable secret key. Clients never name, choose or see an identity. | There is no identity RPC [src]. The agent-farm goal wants the harness unable to choose who signs. |
@@ -345,7 +345,8 @@ same repository would have two separate gates in one process [src].
 - **Isolation:** `ATOMIC_CONFIG_DIR` is process-wide, so tests that set it run one per test
   binary, or serialised, as Atomic's own tests do [src].
 - **Signatures:** a recorded change's signature is checked with `GetChange` and
-  `includes.signatures = true`.
+  `includes.signatures = true`. Its `signatures` comes back empty (W16), so the signer and
+  the signature are checked on the `change_bundle` that `includes.metadata` returns.
 - **Push:** push tests use a local HTTP stub that records the `Authorization` header it receives.
   They never contact atomic.storage.
 
@@ -602,6 +603,7 @@ had to build or work around, because Atomic doesn't provide it.
 | W13 | `GetCapabilities.methods` omits every SyncService method and GetChange. | Clients can't use it for discovery; the client hard-codes the method list. |
 | W14 | The protos have no `go_package`, and there are no Go bindings. | Vendor and generate with managed mode (SD9). |
 | W15 | The contract says Record's `expected`, Push's `expected` and CreateView's `base_snapshot` are required, but the handlers ignore all three (Record checks `expected` only when present). | The editor sends Record's fence itself (SD15); the other two are documented as unchecked. |
+| W16 | `GetChange` leaves `signatures` empty, even with `includes.signatures = true`; only `has_signature` says a change is signed. | The sidecar's tests read the signature from the change itself, which `includes.metadata` returns as `change_bundle` (§3.8). |
 
 **Findings to report as issues upstream**, separately from the discussion:
 

@@ -4,6 +4,9 @@
 //! `ATOMIC_CONFIG_DIR` only so that `Repository::init` in the test process
 //! reads a temporary directory, and run serialised for it.
 
+mod common;
+
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
 use std::time::Duration;
@@ -11,6 +14,8 @@ use std::time::Duration;
 use atomic_repository::Repository;
 use serial_test::serial;
 use tempfile::TempDir;
+
+use common::{add_identity, SIDECAR_IDENTITY};
 
 const ATOMICD: &str = env!("CARGO_BIN_EXE_atomicd");
 
@@ -36,6 +41,7 @@ impl Fixture {
         let dir = TempDir::new().unwrap();
         std::fs::create_dir(dir.path().join("config")).unwrap();
         std::env::set_var("ATOMIC_CONFIG_DIR", dir.path().join("config"));
+        add_identity(&dir.path().join("config"), SIDECAR_IDENTITY, true);
         drop(Repository::init(dir.path().join("repo")).unwrap());
         Fixture { dir }
     }
@@ -115,17 +121,26 @@ fn serve_then_stop_with(signal: &str) {
     let fixture = Fixture::new();
     let (socket, repo) = (fixture.path("atomicd.sock"), fixture.path("repo"));
     let config_dir = fixture.config_dir();
-    let mut child = atomicd(&["serve", "--repository", &repo], Some(&config_dir))
+    let child = atomicd(&["serve", "--repository", &repo], Some(&config_dir))
         // The variable stands in for --socket.
         .env("ATOMICD_SOCKET", &socket)
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
+    let log = wait_healthy_then_stop(child, &socket, signal);
+    assert!(log.contains("/atomic.DaemonService/Health"), "{log}");
+    assert!(log.contains("code=\"OK\""), "{log}");
+    assert!(log.contains("duration_ms="), "{log}");
+    assert!(!log.contains(&repo), "a path was logged:\n{log}");
+}
 
-    // Wait, bounded, for the sidecar to answer its health check.
+/// Waits, bounded, for the sidecar `child` to answer its health check on
+/// `socket`, stops it with `signal`, checks that it exited zero and removed
+/// its socket, and returns its stderr.
+fn wait_healthy_then_stop(mut child: std::process::Child, socket: &str, signal: &str) -> String {
     let mut healthy = false;
     for _ in 0..200 {
-        let output = atomicd(&["healthcheck", "--socket", &socket], None)
+        let output = atomicd(&["healthcheck", "--socket", socket], None)
             .output()
             .unwrap();
         if output.status.success() {
@@ -136,8 +151,9 @@ fn serve_then_stop_with(signal: &str) {
     }
     if !healthy {
         child.kill().unwrap();
+        let output = child.wait_with_output().unwrap();
+        panic!("the sidecar never reported SERVING:\n{}", stderr(&output));
     }
-    assert!(healthy, "the sidecar never reported SERVING");
 
     let killed = Command::new("kill")
         .args([signal, &child.id().to_string()])
@@ -148,9 +164,231 @@ fn serve_then_stop_with(signal: &str) {
     let output = child.wait_with_output().unwrap();
     let log = stderr(&output);
     assert!(output.status.success(), "{:?}\n{log}", output.status);
-    assert!(!Path::new(&socket).exists(), "the socket was not removed");
-    assert!(log.contains("/atomic.DaemonService/Health"), "{log}");
-    assert!(log.contains("code=\"OK\""), "{log}");
-    assert!(log.contains("duration_ms="), "{log}");
-    assert!(!log.contains(&repo), "a path was logged:\n{log}");
+    assert!(!Path::new(socket).exists(), "the socket was not removed");
+    log
+}
+
+// The identity at startup (docs/sidecar.md SD4, §3.7): each refusal exits
+// non-zero, names the identity (or says there is no default), and leaves no
+// socket; and the store is never written.
+
+/// Runs `atomicd serve` against the fixture's repository with `extra`
+/// arguments and `config_dir`, and asserts that it refuses to start with a
+/// message containing `names`.
+fn assert_serve_refused(fixture: &Fixture, extra: &[&str], config_dir: &Path, names: &str) {
+    let (socket, repo) = (fixture.path("atomicd.sock"), fixture.path("repo"));
+    let mut args = vec!["serve", "--socket", &socket, "--repository", &repo];
+    args.extend_from_slice(extra);
+    let output = atomicd(&args, Some(config_dir)).output().unwrap();
+
+    assert!(!output.status.success());
+    assert!(stderr(&output).contains(names), "{}", stderr(&output));
+    assert!(!Path::new(&socket).exists(), "a socket was left behind");
+}
+
+#[test]
+#[serial]
+fn serve_without_an_identity_store_exits_non_zero() {
+    let fixture = Fixture::new();
+    std::fs::remove_dir_all(fixture.config_dir().join("identities")).unwrap();
+    assert_serve_refused(&fixture, &[], &fixture.config_dir(), "the default identity");
+    assert_serve_refused(
+        &fixture,
+        &["--identity", "agent"],
+        &fixture.config_dir(),
+        "'agent'",
+    );
+}
+
+#[test]
+#[serial]
+fn serve_with_an_identity_that_does_not_exist_exits_non_zero() {
+    let fixture = Fixture::new();
+    assert_serve_refused(
+        &fixture,
+        &["--identity", "ghost"],
+        &fixture.config_dir(),
+        "'ghost'",
+    );
+}
+
+#[test]
+#[serial]
+fn serve_without_a_default_identity_exits_non_zero() {
+    let fixture = Fixture::new();
+    let mut store =
+        atomic_identity::IdentityStore::open(&fixture.config_dir().join("identities")).unwrap();
+    store.clear_default().unwrap();
+    assert_serve_refused(&fixture, &[], &fixture.config_dir(), "no default identity");
+}
+
+#[test]
+#[serial]
+fn serve_with_an_identity_without_a_secret_key_exits_non_zero() {
+    let fixture = Fixture::new();
+    let store =
+        atomic_identity::IdentityStore::open(&fixture.config_dir().join("identities")).unwrap();
+    let keypair = atomic_identity::KeyPair::generate();
+    store
+        .save(&atomic_identity::Identity::new("public-only", &keypair))
+        .unwrap();
+    assert_serve_refused(
+        &fixture,
+        &["--identity", "public-only"],
+        &fixture.config_dir(),
+        "'public-only'",
+    );
+}
+
+#[test]
+#[serial]
+fn serve_with_an_empty_config_dir_exits_non_zero_and_leaves_it_empty() {
+    let fixture = Fixture::new();
+    let empty = fixture.dir.path().join("empty-config");
+    std::fs::create_dir(&empty).unwrap();
+    assert_serve_refused(&fixture, &[], &empty, "the default identity");
+    let entries: Vec<_> = std::fs::read_dir(&empty).unwrap().collect();
+    assert!(entries.is_empty(), "the store was written: {entries:?}");
+}
+
+fn set_mode(path: &Path, mode: u32) {
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+}
+
+#[test]
+#[serial]
+fn serve_starts_with_a_read_only_identity_store() {
+    let fixture = Fixture::new();
+    let (socket, repo) = (fixture.path("atomicd.sock"), fixture.path("repo"));
+    let config_dir = fixture.config_dir();
+    let identities = config_dir.join("identities");
+    let store_config = identities.join("config.toml");
+    set_mode(&store_config, 0o400);
+    set_mode(&identities, 0o500);
+    set_mode(&config_dir, 0o500);
+
+    let child = atomicd(
+        &["serve", "--socket", &socket, "--repository", &repo],
+        Some(&config_dir),
+    )
+    .stderr(Stdio::piped())
+    .spawn()
+    .unwrap();
+    let log = std::panic::catch_unwind(|| wait_healthy_then_stop(child, &socket, "-TERM"));
+
+    // Give the temporary directory back its write bits, so it can be removed.
+    set_mode(&config_dir, 0o700);
+    set_mode(&identities, 0o700);
+    set_mode(&store_config, 0o600);
+    if let Err(panic) = log {
+        std::panic::resume_unwind(panic);
+    }
+}
+
+/// Records one change through the sidecar on `socket`, as a caller would.
+fn record_through(socket: &str, repo: &str, message: &str) {
+    use atomicd::check::{CONTRACT_VERSION, CONTRACT_VERSION_KEY};
+    use libatomic::proto::daemon_service_client::DaemonServiceClient;
+    use libatomic::proto::repository_mutation_service_client::RepositoryMutationServiceClient;
+    use libatomic::proto::{RecordRequest, ResolveRepositoryRequest};
+    use tonic::metadata::MetadataValue;
+
+    fn versioned<T>(message: T) -> tonic::Request<T> {
+        let mut request = tonic::Request::new(message);
+        request.metadata_mut().insert(
+            CONTRACT_VERSION_KEY,
+            MetadataValue::from_static(CONTRACT_VERSION),
+        );
+        request
+    }
+
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    runtime.block_on(async {
+        let channel = atomicd::health::connect(Path::new(socket)).await.unwrap();
+        let repository = DaemonServiceClient::new(channel.clone())
+            .resolve_repository(versioned(ResolveRepositoryRequest {
+                path: repo.to_owned(),
+            }))
+            .await
+            .unwrap()
+            .into_inner()
+            .repository;
+        let change = RepositoryMutationServiceClient::new(channel)
+            .record(versioned(RecordRequest {
+                repository,
+                message: message.to_owned(),
+                ..Default::default()
+            }))
+            .await
+            .unwrap()
+            .into_inner()
+            .change
+            .unwrap();
+        assert!(change.has_signature);
+    });
+}
+
+#[test]
+#[serial]
+fn a_record_logs_neither_its_request_nor_the_identity() {
+    let fixture = Fixture::new();
+    let (socket, repo) = (fixture.path("atomicd.sock"), fixture.path("repo"));
+    let config_dir = fixture.config_dir();
+    let identity = atomic_identity::IdentityStore::open_existing(&config_dir.join("identities"))
+        .unwrap()
+        .get_default()
+        .unwrap()
+        .unwrap();
+    std::fs::write(fixture.dir.path().join("repo/notes.txt"), "hello\n").unwrap();
+    {
+        let repository = Repository::open(fixture.dir.path().join("repo")).unwrap();
+        let working_copy = repository.require_working_copy_id().unwrap();
+        repository
+            .add(
+                working_copy,
+                "notes.txt",
+                atomic_repository::TrackingOptions::default(),
+            )
+            .unwrap();
+    }
+
+    let child = atomicd(
+        &["serve", "--socket", &socket, "--repository", &repo],
+        Some(&config_dir),
+    )
+    .stderr(Stdio::piped())
+    .spawn()
+    .unwrap();
+    let message = "a message only the request carries";
+    let recorded = std::panic::catch_unwind(|| {
+        // Wait for the socket before recording; the health check below
+        // waits again, and stops the sidecar.
+        for _ in 0..200 {
+            if Path::new(&socket).exists() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        record_through(&socket, &repo, message);
+    });
+    let log = wait_healthy_then_stop(child, &socket, "-TERM");
+    if let Err(panic) = recorded {
+        std::panic::resume_unwind(panic);
+    }
+
+    assert!(
+        log.contains("/atomic.RepositoryMutationService/Record"),
+        "{log}"
+    );
+    assert!(!log.contains(message), "the request was logged:\n{log}");
+    assert!(
+        !log.contains(&atomic_canonical::did::did_for_public_key(
+            &identity.public_key
+        )),
+        "the DID was logged:\n{log}"
+    );
+    assert!(
+        !log.contains(&identity.public_key_base32()),
+        "the public key was logged:\n{log}"
+    );
 }

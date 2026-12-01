@@ -13,31 +13,43 @@
 // tonic's Status is the error of every call; boxing it would only add noise.
 #![allow(clippy::result_large_err)]
 
+mod common;
+
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
-use atomic_repository::Repository;
+use atomic_canonical::did::did_for_public_key;
+use atomic_core::change::signing::verify_change_signature;
+use atomic_core::change::Change;
+use atomic_identity::{Identity, IdentityStore, KeyPair};
+use atomic_repository::{Repository, TrackingOptions};
 use atomicd::check::{
     effective_uid, CONTRACT_VERSION, CONTRACT_VERSION_KEY, VERSION_MISMATCH_PREFIX,
 };
 use atomicd::config::{self, ConfigError, ServeSettings, CONFIG_DIR_VAR};
 use atomicd::daemon::OTHER_REPOSITORY_MESSAGE;
 use atomicd::health::{connect, healthcheck, HEALTHCHECK_TIMEOUT};
+use atomicd::mutation::{AUTHOR_REFUSED, IDENTITY_REFUSED};
 use atomicd::repository::REPOSITORY_REQUIRED;
 use atomicd::server::{self, StartError, SOCKET_MODE};
+use libatomic::daemon::services::MutationImpl;
+use libatomic::daemon::state::DaemonState;
 use libatomic::proto::daemon_service_client::DaemonServiceClient;
 use libatomic::proto::maintenance_service_client::MaintenanceServiceClient;
+use libatomic::proto::repository_mutation_service_client::RepositoryMutationServiceClient;
+use libatomic::proto::repository_mutation_service_server::RepositoryMutationService;
 use libatomic::proto::repository_query_service_client::RepositoryQueryServiceClient;
 use libatomic::proto::sandbox_service_client::SandboxServiceClient;
 use libatomic::proto::sync_service_client::SyncServiceClient;
 use libatomic::proto::view_service_client::ViewServiceClient;
 use libatomic::proto::{
-    CompactDatabaseRequest, GetCapabilitiesRequest, GetChangeRequest, HealthRequest,
-    ListRemotesRequest, ListViewsRequest, ManageRemotesRequest, OpenSandboxRequest,
-    PullChangesRequest, RepositoryRef, ResolveRepositoryRequest, ServingStatus, ShutdownRequest,
-    StatusRequest,
+    change_ref, expected_state, Author, ChangeIncludes, ChangeInfo, ChangeRef,
+    CompactDatabaseRequest, ExpectedState, GetCapabilitiesRequest, GetChangeRequest, Hash,
+    HealthRequest, ListRemotesRequest, ListViewsRequest, ManageRemotesRequest, OpenSandboxRequest,
+    PullChangesRequest, RecordRequest, RepositoryRef, ResolveRepositoryRequest, ServingStatus,
+    ShutdownRequest, StatusRequest,
 };
 use serial_test::serial;
 use tempfile::TempDir;
@@ -47,12 +59,18 @@ use tonic::metadata::MetadataValue;
 use tonic::transport::Channel;
 use tonic::{Code, Request};
 
+use common::{add_identity, SIDECAR_IDENTITY};
+
 /// A temporary directory holding a fresh repository, a configuration
-/// directory, and room for a socket.
+/// directory whose identity store's default identity is
+/// [`SIDECAR_IDENTITY`], and room for a socket.
 struct Fixture {
     dir: TempDir,
+    config_dir: PathBuf,
     repository: PathBuf,
     socket: PathBuf,
+    /// The identity the sidecar signs with: the store's default.
+    identity: Identity,
 }
 
 impl Fixture {
@@ -61,6 +79,7 @@ impl Fixture {
         let config_dir = dir.path().join("config");
         std::fs::create_dir(&config_dir).unwrap();
         std::env::set_var(CONFIG_DIR_VAR, &config_dir);
+        let identity = add_identity(&config_dir, SIDECAR_IDENTITY, true);
 
         let repository = dir.path().join("repo");
         init_repository(&repository);
@@ -68,23 +87,33 @@ impl Fixture {
         let socket = dir.path().join("atomicd.sock");
         Fixture {
             dir,
+            config_dir,
             repository,
             socket,
+            identity,
         }
     }
 
     fn settings(&self) -> ServeSettings {
-        ServeSettings {
-            socket: self.socket.clone(),
-            repository: self.repository.clone(),
-        }
+        self.settings_for(&self.repository)
     }
 
     fn settings_for(&self, repository: &Path) -> ServeSettings {
         ServeSettings {
             socket: self.socket.clone(),
             repository: repository.to_path_buf(),
+            identity: None,
         }
+    }
+
+    /// Writes `content` to `name` in the working copy and tracks it, as
+    /// `atomic add` would. Call it while no sidecar is serving.
+    fn track(&self, name: &str, content: &str) {
+        std::fs::write(self.repository.join(name), content).unwrap();
+        let repo = Repository::open(&self.repository).unwrap();
+        let working_copy = repo.require_working_copy_id().unwrap();
+        repo.add(working_copy, name, TrackingOptions::default())
+            .unwrap();
     }
 
     async fn start(&self) -> Running {
@@ -720,4 +749,340 @@ async fn shutdown_leaves_a_newer_sidecars_socket_alone() {
 
     new.stop().await;
     assert_no_socket(&fixture.socket);
+}
+
+// Records (docs/sidecar.md §3.5, SD5): HostMutation signs every change with
+// the sidecar's identity, and refuses a caller-chosen author.
+
+fn mutation(running: &Running) -> RepositoryMutationServiceClient<Channel> {
+    RepositoryMutationServiceClient::new(running.channel.clone())
+}
+
+fn record_request(repository: &RepositoryRef) -> RecordRequest {
+    RecordRequest {
+        repository: Some(repository.clone()),
+        message: "a change".into(),
+        ..Default::default()
+    }
+}
+
+async fn record(running: &Running, request: RecordRequest) -> Result<ChangeInfo, tonic::Status> {
+    let response = mutation(running).record(versioned(request)).await?;
+    Ok(response.into_inner().change.unwrap())
+}
+
+/// The view's merkle root, as Status reports it: what the editor reads to
+/// fence its next Record (SD15).
+async fn view_merkle(running: &Running, repository: &RepositoryRef) -> Option<Hash> {
+    RepositoryQueryServiceClient::new(running.channel.clone())
+        .status(versioned(StatusRequest {
+            repository: Some(repository.clone()),
+            options: None,
+        }))
+        .await
+        .unwrap()
+        .into_inner()
+        .view_merkle
+}
+
+fn fence(merkle_root: Hash) -> ExpectedState {
+    ExpectedState {
+        kind: Some(expected_state::Kind::MerkleRoot(merkle_root)),
+    }
+}
+
+#[tokio::test]
+#[serial]
+async fn a_record_is_signed_by_the_sidecars_identity() {
+    let fixture = Fixture::new();
+    fixture.track("notes.txt", "hello\n");
+    let running = fixture.start().await;
+    let repository = running.resolve(&fixture.repository).await.unwrap();
+
+    let change = record(&running, record_request(&repository)).await.unwrap();
+    assert!(change.has_signature, "{change:?}");
+    let authors: Vec<_> = change.authors.iter().map(|a| a.name.as_str()).collect();
+    assert_eq!(authors, [SIDECAR_IDENTITY]);
+
+    let response = RepositoryQueryServiceClient::new(running.channel.clone())
+        .get_change(versioned(GetChangeRequest {
+            repository: Some(repository),
+            r#ref: Some(ChangeRef {
+                kind: Some(change_ref::Kind::Hash(change.hash.clone().unwrap())),
+            }),
+            // GetChange in libatomic 0.22.1 leaves `signatures` empty whatever
+            // `includes.signatures` says (docs/sidecar.md W16), so the
+            // signature is read from the change itself, which `metadata`
+            // returns as `change_bundle`.
+            includes: Some(ChangeIncludes {
+                signatures: true,
+                metadata: true,
+                ..Default::default()
+            }),
+            ..Default::default()
+        }))
+        .await
+        .unwrap()
+        .into_inner();
+    let info = response.change.unwrap();
+    assert!(info.has_signature);
+    let authors: Vec<_> = info.authors.iter().map(|a| a.name.as_str()).collect();
+    assert_eq!(authors, [SIDECAR_IDENTITY]);
+
+    let bundle = response.change_bundle.unwrap();
+    assert_eq!(bundle.schema, "atomic.change.v3");
+    let (stored, content_hash) = Change::deserialize(&mut bundle.payload.as_slice()).unwrap();
+    let signature = stored.signature.unwrap();
+    assert_eq!(
+        signature.signer_did,
+        did_for_public_key(&fixture.identity.public_key)
+    );
+    // Signed by the sidecar identity's key, not merely labelled with its DID.
+    verify_change_signature(
+        &signature,
+        fixture.identity.public_key.as_bytes(),
+        &content_hash,
+    )
+    .unwrap();
+
+    running.stop().await;
+}
+
+/// B1 (docs/sidecar.md §7): libatomic's own Record handler records the same
+/// kind of edit unsigned. If upstream starts signing, this test fails, and
+/// HostMutation's copy of the handler may no longer be needed.
+#[tokio::test]
+#[serial]
+async fn libatomics_own_record_handler_does_not_sign() {
+    let fixture = Fixture::new();
+    fixture.track("notes.txt", "hello\n");
+    let state = std::sync::Arc::new(DaemonState::new());
+    let repository = state.register(fixture.repository.clone()).repository_ref();
+    let upstream = MutationImpl { state };
+
+    let change = upstream
+        .record(Request::new(record_request(&repository)))
+        .await
+        .unwrap()
+        .into_inner()
+        .change
+        .unwrap();
+    assert!(!change.has_signature, "B1 is fixed upstream: {change:?}");
+    let authors: Vec<_> = change.authors.iter().map(|a| a.name.as_str()).collect();
+    assert_eq!(authors, [SIDECAR_IDENTITY]);
+}
+
+/// W15, SD15: a Record fenced on the view's current merkle root records.
+#[tokio::test]
+#[serial]
+async fn a_record_fenced_on_the_current_view_merkle_records() {
+    let fixture = Fixture::new();
+    fixture.track("notes.txt", "hello\n");
+    let running = fixture.start().await;
+    let repository = running.resolve(&fixture.repository).await.unwrap();
+    record(&running, record_request(&repository)).await.unwrap();
+
+    std::fs::write(fixture.repository.join("notes.txt"), "hello again\n").unwrap();
+    let current = view_merkle(&running, &repository).await.unwrap();
+    let request = RecordRequest {
+        expected: Some(fence(current.clone())),
+        ..record_request(&repository)
+    };
+    let change = record(&running, request).await.unwrap();
+    assert!(change.has_signature);
+    assert_ne!(view_merkle(&running, &repository).await.unwrap(), current);
+
+    running.stop().await;
+}
+
+/// W15, SD15: a Record fenced on a view merkle root that is no longer
+/// current is VIEW_STALE, and records nothing.
+#[tokio::test]
+#[serial]
+async fn a_record_fenced_on_a_stale_view_merkle_is_view_stale_and_records_nothing() {
+    let fixture = Fixture::new();
+    fixture.track("notes.txt", "hello\n");
+    let running = fixture.start().await;
+    let repository = running.resolve(&fixture.repository).await.unwrap();
+    record(&running, record_request(&repository)).await.unwrap();
+    let stale = view_merkle(&running, &repository).await.unwrap();
+    std::fs::write(fixture.repository.join("notes.txt"), "second\n").unwrap();
+    record(&running, record_request(&repository)).await.unwrap();
+    let current = view_merkle(&running, &repository).await.unwrap();
+    assert_ne!(stale, current);
+
+    std::fs::write(fixture.repository.join("notes.txt"), "third\n").unwrap();
+    let request = RecordRequest {
+        expected: Some(fence(stale)),
+        ..record_request(&repository)
+    };
+    let status = record(&running, request).await.unwrap_err();
+    assert_eq!(status.code(), Code::FailedPrecondition);
+    assert!(
+        status.message().starts_with("atomic:VIEW_STALE:"),
+        "{}",
+        status.message()
+    );
+    assert_eq!(view_merkle(&running, &repository).await.unwrap(), current);
+
+    running.stop().await;
+}
+
+fn assert_refused(status: tonic::Status, text: &str) {
+    assert_eq!(status.code(), Code::PermissionDenied);
+    assert!(status.message().contains(text), "{}", status.message());
+}
+
+#[tokio::test]
+#[serial]
+async fn a_record_that_sets_an_author_is_permission_denied() {
+    let fixture = Fixture::new();
+    fixture.track("notes.txt", "hello\n");
+    let running = fixture.start().await;
+    let repository = running.resolve(&fixture.repository).await.unwrap();
+    let before = view_merkle(&running, &repository).await;
+
+    // Even an author naming the sidecar's own identity: authorship is never
+    // the caller's to set.
+    let request = RecordRequest {
+        author: Some(Author {
+            name: SIDECAR_IDENTITY.into(),
+            email: None,
+        }),
+        ..record_request(&repository)
+    };
+    assert_refused(record(&running, request).await.unwrap_err(), AUTHOR_REFUSED);
+    assert_eq!(view_merkle(&running, &repository).await, before);
+
+    running.stop().await;
+}
+
+#[tokio::test]
+#[serial]
+async fn a_record_that_names_another_identity_is_permission_denied() {
+    let fixture = Fixture::new();
+    // An identity the store holds, with a secret key: the sidecar still
+    // refuses to record as it.
+    add_identity(&fixture.config_dir, "someone-else", false);
+    fixture.track("notes.txt", "hello\n");
+    let running = fixture.start().await;
+    let repository = running.resolve(&fixture.repository).await.unwrap();
+    let before = view_merkle(&running, &repository).await;
+
+    let request = RecordRequest {
+        identity_name: Some("someone-else".into()),
+        ..record_request(&repository)
+    };
+    assert_refused(
+        record(&running, request).await.unwrap_err(),
+        IDENTITY_REFUSED,
+    );
+    assert_eq!(view_merkle(&running, &repository).await, before);
+
+    running.stop().await;
+}
+
+#[tokio::test]
+#[serial]
+async fn a_record_that_names_the_sidecars_identity_records_as_it() {
+    let fixture = Fixture::new();
+    fixture.track("notes.txt", "hello\n");
+    let running = fixture.start().await;
+    let repository = running.resolve(&fixture.repository).await.unwrap();
+
+    let request = RecordRequest {
+        identity_name: Some(SIDECAR_IDENTITY.into()),
+        ..record_request(&repository)
+    };
+    let change = record(&running, request).await.unwrap();
+    assert!(change.has_signature);
+    let authors: Vec<_> = change.authors.iter().map(|a| a.name.as_str()).collect();
+    assert_eq!(authors, [SIDECAR_IDENTITY]);
+
+    running.stop().await;
+}
+
+#[tokio::test]
+#[serial]
+async fn identity_names_an_identity_other_than_the_default() {
+    let fixture = Fixture::new();
+    add_identity(&fixture.config_dir, "agent", false);
+    fixture.track("notes.txt", "hello\n");
+    let settings = ServeSettings {
+        identity: Some("agent".into()),
+        ..fixture.settings()
+    };
+    let running = Running::start(&settings).await;
+    let repository = running.resolve(&fixture.repository).await.unwrap();
+
+    let change = record(&running, record_request(&repository)).await.unwrap();
+    assert!(change.has_signature);
+    let authors: Vec<_> = change.authors.iter().map(|a| a.name.as_str()).collect();
+    assert_eq!(authors, ["agent"]);
+
+    // The store's default is now "another identity" to this sidecar.
+    let request = RecordRequest {
+        identity_name: Some(SIDECAR_IDENTITY.into()),
+        ..record_request(&repository)
+    };
+    assert_refused(
+        record(&running, request).await.unwrap_err(),
+        IDENTITY_REFUSED,
+    );
+
+    running.stop().await;
+}
+
+// Startup refusals for the identity (SD4, §3.7). Each one comes after the bind,
+// and removes the socket it bound. The binary's exit codes for them are in
+// tests/binary.rs.
+
+fn assert_identity_refused(fixture: &Fixture, settings: &ServeSettings, names: &str) {
+    let error = server::bind(settings).err().unwrap();
+    assert!(matches!(error, StartError::Identity(_)), "{error}");
+    assert!(error.to_string().contains(names), "{error}");
+    assert_no_socket(&fixture.socket);
+}
+
+#[tokio::test]
+#[serial]
+async fn serve_refuses_an_identity_store_that_does_not_exist() {
+    let fixture = Fixture::new();
+    std::fs::remove_dir_all(fixture.config_dir.join("identities")).unwrap();
+    assert_identity_refused(&fixture, &fixture.settings(), "the default identity");
+}
+
+#[tokio::test]
+#[serial]
+async fn serve_refuses_a_named_identity_that_does_not_exist() {
+    let fixture = Fixture::new();
+    let settings = ServeSettings {
+        identity: Some("ghost".into()),
+        ..fixture.settings()
+    };
+    assert_identity_refused(&fixture, &settings, "'ghost'");
+}
+
+#[tokio::test]
+#[serial]
+async fn serve_refuses_a_store_without_a_default_identity() {
+    let fixture = Fixture::new();
+    let mut store = IdentityStore::open(&fixture.config_dir.join("identities")).unwrap();
+    store.clear_default().unwrap();
+    assert_identity_refused(&fixture, &fixture.settings(), "no default identity");
+}
+
+#[tokio::test]
+#[serial]
+async fn serve_refuses_an_identity_without_a_secret_key() {
+    let fixture = Fixture::new();
+    let store = IdentityStore::open(&fixture.config_dir.join("identities")).unwrap();
+    let keypair = KeyPair::generate();
+    let public_only = Identity::new("public-only", &keypair);
+    store.save(&public_only).unwrap();
+    let settings = ServeSettings {
+        identity: Some("public-only".into()),
+        ..fixture.settings()
+    };
+    assert_identity_refused(&fixture, &settings, "'public-only'");
 }
