@@ -133,6 +133,7 @@ func (f fakeViews) SwitchView(ctx context.Context, req *atomicpb.SwitchViewReque
 type fakeSync struct {
 	atomicpb.UnimplementedSyncServiceServer
 	remotes func(context.Context, *atomicpb.ListRemotesRequest) (*atomicpb.ListRemotesResponse, error)
+	push    func(context.Context, *atomicpb.PushChangesRequest) (*atomicpb.PushChangesResponse, error)
 }
 
 func (f fakeSync) ListRemotes(ctx context.Context, req *atomicpb.ListRemotesRequest) (*atomicpb.ListRemotesResponse, error) {
@@ -140,6 +141,13 @@ func (f fakeSync) ListRemotes(ctx context.Context, req *atomicpb.ListRemotesRequ
 		return nil, status.Error(codes.Unimplemented, "fake: ListRemotes")
 	}
 	return f.remotes(ctx, req)
+}
+
+func (f fakeSync) PushChanges(ctx context.Context, req *atomicpb.PushChangesRequest) (*atomicpb.PushChangesResponse, error) {
+	if f.push == nil {
+		return nil, status.Error(codes.Unimplemented, "fake: PushChanges")
+	}
+	return f.push(ctx, req)
 }
 
 // fakes is one fake sidecar: a server per service the client calls.

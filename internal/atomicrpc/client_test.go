@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
@@ -126,6 +127,8 @@ func everyOperation(t *testing.T, ctx context.Context, c *atomicrpc.Client) {
 	require.NoError(t, err)
 	require.NoError(t, r.CreateView(ctx, "draft-2", "main"))
 	require.NoError(t, r.SwitchView(ctx, "draft-2"))
+	_, err = r.Push(ctx, repo.PushRequest{Remote: "origin", View: "main", RequestTimeout: time.Minute})
+	require.NoError(t, err)
 }
 
 // answering is a fake that answers every operation the client makes.
@@ -154,9 +157,14 @@ func answering() fakes {
 				return &atomicpb.SwitchViewResponse{}, nil
 			},
 		},
-		sync: fakeSync{remotes: func(context.Context, *atomicpb.ListRemotesRequest) (*atomicpb.ListRemotesResponse, error) {
-			return &atomicpb.ListRemotesResponse{}, nil
-		}},
+		sync: fakeSync{
+			remotes: func(context.Context, *atomicpb.ListRemotesRequest) (*atomicpb.ListRemotesResponse, error) {
+				return &atomicpb.ListRemotesResponse{}, nil
+			},
+			push: func(context.Context, *atomicpb.PushChangesRequest) (*atomicpb.PushChangesResponse, error) {
+				return &atomicpb.PushChangesResponse{}, nil
+			},
+		},
 	}
 }
 
@@ -172,6 +180,7 @@ func everyMethod() []string {
 		"/atomic.RepositoryMutationService/Record",
 		"/atomic.ViewService/CreateView",
 		"/atomic.ViewService/SwitchView",
+		"/atomic.SyncService/PushChanges",
 	}
 }
 

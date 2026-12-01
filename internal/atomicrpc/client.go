@@ -31,6 +31,7 @@ const (
 	opRecord     = "record"
 	opCreateView = "view create"
 	opSwitchView = "view switch"
+	opPush       = "push"
 )
 
 // Client calls the sidecar over Atomic's gRPC contract (sidecar design §4).
