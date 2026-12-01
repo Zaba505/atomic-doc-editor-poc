@@ -29,9 +29,10 @@ import (
 //
 // UpToDate is true only when the response's report lists at least one view
 // and every one of them was a noop. A response that carries a conflict is a
-// [repo.Diverged] error with the conflict's description as its Message,
-// although the call succeeded: the sidecar reports a plan-phase divergence
-// that way, having changed nothing.
+// [repo.Diverged] error with the conflict's description as its Message, or a
+// message naming the conflict's view when the description is empty, although
+// the call succeeded: the sidecar reports a plan-phase divergence that way,
+// having changed nothing.
 func (r *Repo) Push(ctx context.Context, req repo.PushRequest) (repo.PushResult, error) {
 	switch {
 	case req.Remote == "":
@@ -59,7 +60,11 @@ func (r *Repo) Push(ctx context.Context, req repo.PushRequest) (repo.PushResult,
 		return repo.PushResult{}, decode(opPush, err)
 	}
 	if c := res.GetConflict(); c != nil {
-		return repo.PushResult{}, &repo.Error{Op: opPush, Kind: repo.Diverged, Message: c.GetDescription()}
+		msg := c.GetDescription()
+		if msg == "" {
+			msg = fmt.Sprintf("view %q has diverged from the remote", c.GetView())
+		}
+		return repo.PushResult{}, &repo.Error{Op: opPush, Kind: repo.Diverged, Message: msg}
 	}
 	report := res.GetReport()
 	if report == nil {

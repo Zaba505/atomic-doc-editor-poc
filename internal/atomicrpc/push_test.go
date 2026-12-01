@@ -247,6 +247,17 @@ func TestRepo_Push_conflictInASuccessIsDiverged(t *testing.T) {
 	}
 }
 
+func TestRepo_Push_conflictWithoutADescriptionNamesTheView(t *testing.T) {
+	t.Parallel()
+	_, r := openRepo(t, pushing(&atomicpb.PushChangesResponse{
+		Conflict: &atomicpb.PushConflict{View: "draft-2"},
+	}))
+	got, err := r.Push(t.Context(), pushOrigin())
+	re := requireRepoError(t, err, "push", repo.Diverged)
+	require.Equal(t, `view "draft-2" has diverged from the remote`, re.Message)
+	require.Zero(t, got)
+}
+
 func TestRepo_Push_errors(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
