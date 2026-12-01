@@ -814,14 +814,14 @@ README describes the single-invocation flow, and SC15 (#83) re-checks the stack 
 
 | Key | Issue | Story | Blocked by | Size | Notes |
 |---|---|---|---|---|---|
-| SC17 | @@SC17@@ | **atomicd**: serve a setup service that lists workspaces, projects and remote views | SC13 | L | Adds `atomicd/proto/` and `build.rs` |
-| SC18 | @@SC18@@ | **atomicd**: start without a working copy and serve only setup until one exists | SC13, SC17 | M | Phases, the phase check, the marker; a `Cloner` seam that SC19 fills |
-| SC19 | @@SC19@@ | **atomicd**: clone the chosen project and view into the working copy | SC13, SC18 | L | The CLI clone port; the `/code` stub |
-| SC20 | @@SC20@@ | **atomicrpc**: generate the go client for the setup service and call it | SC13, SC17 | M | `internal/atomicpb/setuppb`, `internal/setup` |
-| SC21 | @@SC21@@ | **web**: pick the workspace, project and view on a setup page | SC13, SC20 | L |  |
-| SC22 | @@SC22@@ | **app**: start the editor before setup and switch to editing once the working copy is ready | SC13, SC21 | M | Removes `DOCEDIT_PROJECT_URL` |
-| SC23 | @@SC23@@ | **compose**: start the sidecar and the editor with one compose invocation and no project settings | SC13, SC19, SC22 | M | **Requires Docker or Podman**; removes the clone job |
-| SC24 | @@SC24@@ | **e2e**: exercise the setup service against the real sidecar with no working copy | SC13, SC23 | M | **Requires Docker** |
+| SC17 | [#101](https://github.com/Zaba505/atomic-doc-editor-poc/issues/101) | **atomicd**: serve a setup service that lists workspaces, projects and remote views | SC13 | L | Adds `atomicd/proto/` and `build.rs` |
+| SC18 | [#102](https://github.com/Zaba505/atomic-doc-editor-poc/issues/102) | **atomicd**: start without a working copy and serve only setup until one exists | SC13, SC17 | M | Phases, the phase check, the marker; a `Cloner` seam that SC19 fills |
+| SC19 | [#103](https://github.com/Zaba505/atomic-doc-editor-poc/issues/103) | **atomicd**: clone the chosen project and view into the working copy | SC13, SC18 | L | The CLI clone port; the `/code` stub |
+| SC20 | [#104](https://github.com/Zaba505/atomic-doc-editor-poc/issues/104) | **atomicrpc**: generate the go client for the setup service and call it | SC13, SC17 | M | `internal/atomicpb/setuppb`, `internal/setup` |
+| SC21 | [#105](https://github.com/Zaba505/atomic-doc-editor-poc/issues/105) | **web**: pick the workspace, project and view on a setup page | SC13, SC20 | L |  |
+| SC22 | [#106](https://github.com/Zaba505/atomic-doc-editor-poc/issues/106) | **app**: start the editor before setup and switch to editing once the working copy is ready | SC13, SC21 | M | Removes `DOCEDIT_PROJECT_URL` |
+| SC23 | [#107](https://github.com/Zaba505/atomic-doc-editor-poc/issues/107) | **compose**: start the sidecar and the editor with one compose invocation and no project settings | SC13, SC19, SC22 | M | **Requires Docker or Podman**; removes the clone job |
+| SC24 | [#108](https://github.com/Zaba505/atomic-doc-editor-poc/issues/108) | **e2e**: exercise the setup service against the real sidecar with no working copy | SC13, SC23 | M | **Requires Docker** |
 
 ---
 
