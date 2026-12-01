@@ -83,8 +83,9 @@ func TestKind_String(t *testing.T) {
 		repo.Diverged, repo.PushUnverified, repo.Conflict,
 		repo.RemoteNotConfigured, repo.Auth, repo.RemoteNotFound,
 		repo.Offline, repo.RemoteRejected, repo.Internal, repo.Panic,
+		repo.Unavailable, repo.Stale,
 	}
-	require.Len(t, kinds, 23)
+	require.Len(t, kinds, 25)
 
 	seen := map[string]bool{}
 	for _, k := range kinds {
@@ -98,9 +99,21 @@ func TestKind_String(t *testing.T) {
 
 	require.Equal(t, "Locked", repo.Locked.String())
 	require.Equal(t, "RemoteRejected", repo.RemoteRejected.String())
+	require.Equal(t, "Unavailable", repo.Unavailable.String())
+	require.Equal(t, "Stale", repo.Stale.String())
 	require.Equal(t, "Kind(0)", repo.Kind(0).String())
-	require.Equal(t, "Kind(24)", repo.Kind(24).String())
+	require.Equal(t, "Kind(26)", repo.Kind(26).String())
 	require.Equal(t, "Kind(-1)", repo.Kind(-1).String())
+}
+
+// TestKind_values pins the numeric value of every kind: the sidecar's kinds
+// were added after the CLI's, so no earlier value changed.
+func TestKind_values(t *testing.T) {
+	t.Parallel()
+	require.Equal(t, repo.Kind(1), repo.CLIMissing)
+	require.Equal(t, repo.Kind(23), repo.Panic)
+	require.Equal(t, repo.Kind(24), repo.Unavailable)
+	require.Equal(t, repo.Kind(25), repo.Stale)
 }
 
 func TestSentinels(t *testing.T) {

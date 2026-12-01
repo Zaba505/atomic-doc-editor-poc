@@ -7,7 +7,9 @@ import "strconv"
 type Kind int
 
 // One Kind per outcome of design §3.8, in rule order. Rules 22 and 24 both
-// classify as Internal.
+// classify as Internal. Unavailable and Stale come from the sidecar client
+// (sidecar design §4.4) and follow the CLI's kinds, so that no earlier value
+// changes.
 const (
 	CLIMissing          Kind = iota + 1 // rule 1: the binary is missing
 	Timeout                             // rule 2: the context's deadline passed
@@ -32,6 +34,8 @@ const (
 	RemoteRejected                      // rule 21, "Remote" in §3.8; renamed because of the Remote type
 	Internal                            // rules 22 and 24
 	Panic                               // rule 23
+	Unavailable                         // sidecar §4.4: the sidecar could not be reached
+	Stale                               // sidecar §4.4: VIEW_STALE, the view changed outside the editor
 )
 
 // String returns the constant's name, such as "Locked", or "Kind(<n>)" for a
@@ -84,6 +88,10 @@ func (k Kind) String() string {
 		return "Internal"
 	case Panic:
 		return "Panic"
+	case Unavailable:
+		return "Unavailable"
+	case Stale:
+		return "Stale"
 	}
 	return "Kind(" + strconv.Itoa(int(k)) + ")"
 }
