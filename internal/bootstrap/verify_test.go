@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	"github.com/z5labs/bedrock/config"
@@ -23,8 +24,8 @@ const verifyDir = "/workspace/doc"
 const rawOrigin = "https://user:s3cret@tenant.atomic.storage/workspaces/w/projects/other/code"
 
 // fakeSidecar is the bootstrap.Sidecar and bootstrap.WorkingCopy the Verify
-// tests pass in. It records every call, in order, with whether its context
-// carried a deadline.
+// tests pass in. It records every call, in order, with its context's
+// deadline (zero when it had none).
 type fakeSidecar struct {
 	version    bootstrap.SidecarVersion
 	versionErr error
@@ -38,7 +39,7 @@ type fakeSidecar struct {
 
 	mu        sync.Mutex
 	calls     []string
-	deadlines []bool
+	deadlines []time.Time
 }
 
 var (
@@ -69,9 +70,9 @@ func newFakeSidecar(t *testing.T) *fakeSidecar {
 func (f *fakeSidecar) record(ctx context.Context, call string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	_, ok := ctx.Deadline()
+	d, _ := ctx.Deadline()
 	f.calls = append(f.calls, call)
-	f.deadlines = append(f.deadlines, ok)
+	f.deadlines = append(f.deadlines, d)
 }
 
 func (f *fakeSidecar) Calls() []string {
@@ -80,7 +81,7 @@ func (f *fakeSidecar) Calls() []string {
 	return slices.Clone(f.calls)
 }
 
-func (f *fakeSidecar) Deadlines() []bool {
+func (f *fakeSidecar) Deadlines() []time.Time {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return slices.Clone(f.deadlines)
@@ -193,6 +194,7 @@ func TestVerify_ignoresViewAndRequestTimeout(t *testing.T) {
 	s := newFakeSidecar(t)
 	w := verifyWant(t)
 	w.View = "elsewhere"
+	w.RequestTimeout = time.Nanosecond
 	out, err := bootstrap.Verify(t.Context(), s, w)
 	require.NoError(t, err)
 	require.Equal(t, "main", out.View)
@@ -200,10 +202,25 @@ func TestVerify_ignoresViewAndRequestTimeout(t *testing.T) {
 
 func TestVerify_deadline(t *testing.T) {
 	t.Parallel()
-	s := newFakeSidecar(t)
-	_, err := bootstrap.Verify(context.Background(), s, verifyWant(t))
-	require.NoError(t, err)
-	require.Equal(t, []bool{false, false, false, false}, s.Deadlines())
+
+	t.Run("it adds none", func(t *testing.T) {
+		t.Parallel()
+		s := newFakeSidecar(t)
+		_, err := bootstrap.Verify(t.Context(), s, verifyWant(t))
+		require.NoError(t, err)
+		require.Equal(t, make([]time.Time, 4), s.Deadlines())
+	})
+
+	t.Run("every call carries the caller's, unchanged", func(t *testing.T) {
+		t.Parallel()
+		s := newFakeSidecar(t)
+		deadline := time.Date(2100, time.January, 1, 0, 0, 0, 0, time.UTC)
+		ctx, cancel := context.WithDeadline(t.Context(), deadline)
+		defer cancel()
+		_, err := bootstrap.Verify(ctx, s, verifyWant(t))
+		require.NoError(t, err)
+		require.Equal(t, []time.Time{deadline, deadline, deadline, deadline}, s.Deadlines())
+	})
 }
 
 func TestVerify_step1(t *testing.T) {
