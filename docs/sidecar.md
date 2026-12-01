@@ -664,8 +664,7 @@ had to build or work around, because Atomic doesn't provide it.
 ## 10. Implementation order
 
 The backlog has 16 issues, one pull request each. The issues hold the acceptance criteria; this
-section gives only the order and the dependencies. The Issue column is filled in when they're
-filed.
+section gives only the order and the dependencies.
 
 **How stories are scoped.**
 
@@ -683,22 +682,22 @@ filed.
 
 | Key | Issue | Story | Blocked by | Size | Notes |
 |---|---|---|---|---|---|
-| SC1 | — | **atomicd**: create the crate and serve libatomic's handlers on a unix socket | — | L | Adds the Rust verify commands and the `atomicd` CI job |
-| SC2 | — | **atomicd**: check the caller, the method and the contract version on every call | SC1 | M |  |
-| SC3 | — | **atomicd**: sign every record with the sidecar's identity | SC1 | M |  |
-| SC4 | — | **atomicd**: push with credentials resolved inside the sidecar | SC1, SC2 | M | Builds on SC2's `HostSync` |
-| SC5 | — | **proto**: vendor atomic's 0.22.1 contract and generate the go client | — | M | Adds the generated-code check |
-| SC6 | — | **atomicrpc**: dial the sidecar and read status, views, remotes and the version | SC5 | L |  |
-| SC7 | — | **atomicrpc**: record and create and switch views | SC6 | M |  |
-| SC8 | — | **atomicrpc**: push the current view | SC6 | M |  |
-| SC9 | — | **bootstrap**: verify the working copy through the sidecar | SC6 | M |  |
-| SC10 | — | **editor**: take the identity from recorded changes instead of whoami | SC7 | M |  |
-| SC11 | — | **app**: run the editor on the sidecar and remove the atomic cli adapter | SC8, SC9, SC10 | L | Removes the interop vet command |
-| SC12 | — | **compose**: build and run the clone job, the sidecar and the editor together | SC2, SC3, SC4, SC11 | L | Adds the image CI job |
-| SC13 | — | **e2e**: exercise the editor's operations against the real sidecar | SC12 | M | **Requires Docker**; adds the e2e vet command and the e2e run in the images job |
-| SC14 | — | **docs**: explain how to run the stack with compose | SC12 | S | Also marks design.md §3 and §4.1 as superseded |
-| SC15 | — | **acceptance**: check the compose stack against a real atomic.storage project | SC13, SC14 | M | `manual`; replaces #35 |
-| SC16 | — | **discussion**: ask atomic to publish atomicd, with this poc as the reference | SC15 | S | `manual`; carries section 7 |
+| SC1 | [#69](https://github.com/Zaba505/atomic-doc-editor-poc/issues/69) | **atomicd**: create the crate and serve libatomic's handlers on a unix socket | — | L | Adds the Rust verify commands and the `atomicd` CI job |
+| SC2 | [#70](https://github.com/Zaba505/atomic-doc-editor-poc/issues/70) | **atomicd**: check the caller, the method and the contract version on every call | SC1 | M |  |
+| SC3 | [#71](https://github.com/Zaba505/atomic-doc-editor-poc/issues/71) | **atomicd**: sign every record with the sidecar's identity | SC1 | M |  |
+| SC4 | [#72](https://github.com/Zaba505/atomic-doc-editor-poc/issues/72) | **atomicd**: push with credentials resolved inside the sidecar | SC1, SC2 | M | Builds on SC2's `HostSync` |
+| SC5 | [#73](https://github.com/Zaba505/atomic-doc-editor-poc/issues/73) | **proto**: vendor atomic's 0.22.1 contract and generate the go client | — | M | Adds the generated-code check |
+| SC6 | [#74](https://github.com/Zaba505/atomic-doc-editor-poc/issues/74) | **atomicrpc**: dial the sidecar and read status, views, remotes and the version | SC5 | L |  |
+| SC7 | [#75](https://github.com/Zaba505/atomic-doc-editor-poc/issues/75) | **atomicrpc**: record and create and switch views | SC6 | M |  |
+| SC8 | [#76](https://github.com/Zaba505/atomic-doc-editor-poc/issues/76) | **atomicrpc**: push the current view | SC6 | M |  |
+| SC9 | [#77](https://github.com/Zaba505/atomic-doc-editor-poc/issues/77) | **bootstrap**: verify the working copy through the sidecar | SC6 | M |  |
+| SC10 | [#78](https://github.com/Zaba505/atomic-doc-editor-poc/issues/78) | **editor**: take the identity from recorded changes instead of whoami | SC7 | M |  |
+| SC11 | [#79](https://github.com/Zaba505/atomic-doc-editor-poc/issues/79) | **app**: run the editor on the sidecar and remove the atomic cli adapter | SC8, SC9, SC10 | L | Removes the interop vet command |
+| SC12 | [#80](https://github.com/Zaba505/atomic-doc-editor-poc/issues/80) | **compose**: build and run the clone job, the sidecar and the editor together | SC2, SC3, SC4, SC11 | L | Adds the image CI job |
+| SC13 | [#81](https://github.com/Zaba505/atomic-doc-editor-poc/issues/81) | **e2e**: exercise the editor's operations against the real sidecar | SC12 | M | **Requires Docker**; adds the e2e vet command and the e2e run in the images job |
+| SC14 | [#82](https://github.com/Zaba505/atomic-doc-editor-poc/issues/82) | **docs**: explain how to run the stack with compose | SC12 | S | Also marks design.md §3 and §4.1 as superseded |
+| SC15 | [#83](https://github.com/Zaba505/atomic-doc-editor-poc/issues/83) | **acceptance**: check the compose stack against a real atomic.storage project | SC13, SC14 | M | `manual`; replaces #35 |
+| SC16 | [#84](https://github.com/Zaba505/atomic-doc-editor-poc/issues/84) | **discussion**: ask atomic to publish atomicd, with this poc as the reference | SC15 | S | `manual`; carries section 7 |
 
 ---
 
