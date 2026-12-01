@@ -72,7 +72,6 @@ func TestRepo_Record(t *testing.T) {
 	s, r := openRepo(t, recording(&atomicpb.RecordResponse{Change: signedChange()}))
 
 	got, err := r.Record(t.Context(), repo.RecordRequest{
-		Identity: "someone else",
 		Message:  "tidy up\n\nbody",
 		Paths:    []string{"z.md", "a.md", "docs/m.md", "./docs//x.md"},
 		Expected: merkleBase32(),

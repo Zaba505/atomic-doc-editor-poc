@@ -2,8 +2,8 @@
 // settings it reads from the DOCEDIT_* environment variables, and Init, which
 // wires every other package together into the HTTPS Service main runs.
 //
-// The Host is the one place where the real network, disk, programs, random
-// source and clock are named. os.go builds the OS-backed Host; every other
+// The Host is the one place where the real network, disk, sidecar socket,
+// random source and clock are named. os.go builds the OS-backed Host; every other
 // file, and every other package, takes those parts as arguments, so a test
 // passes in fakes and runs without the real machine.
 package app
@@ -11,7 +11,6 @@ package app
 import (
 	"errors"
 	"io"
-	"io/fs"
 	"os"
 	"strings"
 	"time"
@@ -19,20 +18,15 @@ import (
 	"github.com/z5labs/humus"
 	"github.com/z5labs/humus/http/httpserver"
 
-	"github.com/Zaba505/atomic-doc-editor-poc/internal/atomiccli"
+	"github.com/Zaba505/atomic-doc-editor-poc/internal/atomicrpc"
 )
 
 // Files is the part of a filesystem the editor uses outside the working
-// copy's root: finding the working directory, checking the binary, and
-// creating or removing the working copy. host.OSFilesystem{} and hosttest's
-// *Filesystem implement it.
+// copy's root: finding the working directory, for a relative
+// DOCEDIT_WORKDIR. host.OSFilesystem{} and hosttest's *Filesystem implement
+// it.
 type Files interface {
 	Getwd() (string, error)
-	Stat(name string) (fs.FileInfo, error)
-	ReadDir(name string) ([]fs.DirEntry, error)
-	MkdirAll(name string, perm fs.FileMode) error
-	Remove(name string) error
-	RemoveAll(name string) error
 }
 
 // Roots opens an [os.Root] over a directory, so that the working copy's
@@ -54,8 +48,8 @@ type Host struct {
 	Files Files
 	// Roots opens the working copy's root.
 	Roots Roots
-	// Programs runs atomic.
-	Programs atomiccli.Runner
+	// Sockets dials the sidecar's Unix socket (sidecar design SD10).
+	Sockets atomicrpc.Dialer
 	// Random is the source of the session token and the certificate's
 	// serial number. Only OSHost uses the system's secure random source.
 	Random io.Reader
@@ -82,8 +76,8 @@ func (h Host) check() error {
 	if h.Roots == nil {
 		missing = append(missing, "Roots")
 	}
-	if h.Programs == nil {
-		missing = append(missing, "Programs")
+	if h.Sockets == nil {
+		missing = append(missing, "Sockets")
 	}
 	if h.Random == nil {
 		missing = append(missing, "Random")

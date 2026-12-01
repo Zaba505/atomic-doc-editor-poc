@@ -387,8 +387,8 @@ func TestOpenErrors(t *testing.T) {
 		require.Equal(t, bodies[1], bodies[3])
 	})
 
-	t.Run("atomic's own missing file isn't the 404", func(t *testing.T) {
-		err := fmt.Errorf("editor: status: %w", &repo.Error{Kind: repo.CLIMissing, Err: fs.ErrNotExist})
+	t.Run("a missing file under the sidecar's error isn't the 404", func(t *testing.T) {
+		err := fmt.Errorf("editor: status: %w", &repo.Error{Kind: repo.Unavailable, Err: fs.ErrNotExist})
 		w := serve(t, newSite(t, &fakeEditor{openErr: err}), http.MethodGet, "/files/docs/guide.md", htmx)
 		require.Equal(t, http.StatusInternalServerError, w.Code)
 	})

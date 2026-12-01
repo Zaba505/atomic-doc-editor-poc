@@ -42,7 +42,7 @@ func TestOpenContext(t *testing.T) {
 		calls := r.Calls()
 		require.Len(t, calls, 1)
 		require.True(t, calls[0].HasDeadline)
-		require.Equal(t, start.Add(c.CLITimeout), calls[0].Deadline)
+		require.Equal(t, start.Add(c.RPCTimeout), calls[0].Deadline)
 		require.ErrorIs(t, errAfterCancel, context.Canceled, "Status's context derives from the request's")
 	})
 }
@@ -65,7 +65,7 @@ func TestTrackedContext(t *testing.T) {
 		require.Equal(t, []string{"Status", "Tracked"}, r.Ops())
 		for _, call := range calls {
 			require.True(t, call.HasDeadline, call.Op)
-			require.Equal(t, start.Add(c.CLITimeout), call.Deadline, call.Op)
+			require.Equal(t, start.Add(c.RPCTimeout), call.Deadline, call.Op)
 			require.NoError(t, call.Err, call.Op)
 		}
 		require.Equal(t, name, calls[1].Arg)
@@ -107,7 +107,7 @@ func TestSaveContext(t *testing.T) {
 		for _, call := range calls {
 			require.NoError(t, call.Err, "Save's Status calls run under the lifetime, not the request")
 			require.True(t, call.HasDeadline)
-			require.Equal(t, start.Add(c.CLITimeout), call.Deadline)
+			require.Equal(t, start.Add(c.RPCTimeout), call.Deadline)
 		}
 	})
 }

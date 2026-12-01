@@ -1,11 +1,11 @@
-// Package repo is the editor's vocabulary for what atomic tells it: project
-// URLs, view names, the JSON documents atomic prints, the typed errors an
-// atomic run can end in, and the typed calls that run atomic on a working
-// copy.
+// Package repo is the editor's vocabulary for what Atomic tells it: project
+// URLs, view names, the status, views and changes of a working copy, the
+// requests the editor makes of it, and the typed errors those requests can
+// end in.
 //
-// Nothing here starts a process, reads the disk or touches the network
-// itself. Atomic is run only through the [Runner] a caller passes in, so every
-// package that consumes this one can be tested against fakes.
+// Nothing here starts a process, reads the disk or touches the network.
+// internal/atomicrpc speaks to the sidecar in these terms (sidecar design
+// §2.3), so every package that consumes this one can be tested against fakes.
 package repo
 
 import (
@@ -13,50 +13,41 @@ import (
 	"time"
 )
 
-var (
-	ErrNoIdentity       = errors.New("repo: no default Atomic identity")
-	ErrIdentityNotFound = errors.New("repo: Atomic identity not found")
-	ErrInvalidViewName  = errors.New("repo: invalid view name")
-	ErrSchema           = errors.New("repo: unexpected atomic output") // schema_version != 1, missing fields, unparsable header
-)
+// ErrInvalidViewName is the error [ValidNewViewName] wraps.
+var ErrInvalidViewName = errors.New("repo: invalid view name")
 
-// CloneRequest is one clone of a project into a new working copy.
-type CloneRequest struct {
-	Project        ProjectURL
-	View           string        // DOCEDIT_VIEW
-	Parent, Dir    string        // absolute; Dir must not exist; the command runs in Parent
-	RequestTimeout time.Duration // atomic --timeout, in whole seconds
-}
-
-// RecordRequest is one record of the given paths under an identity.
+// RecordRequest is one record of the given paths.
 //
 // Expected is the fence of sidecar design SD15: the [Status.State] the caller
 // read just before recording, in the same critical section. The sidecar
 // client sends it so that a view moved outside the editor fails with [Stale]
-// instead of recording onto the wrong view; empty sends no fence. The CLI
-// adapter ignores it.
+// instead of recording onto the wrong view; empty sends no fence.
+//
+// It names no identity: the sidecar signs every record with its own (sidecar
+// design SD4).
 type RecordRequest struct {
-	Identity, Message string
-	Paths             []string
-	Expected          string
+	Message  string
+	Paths    []string
+	Expected string
 }
 
-// PushRequest is one push of a view to a remote.
+// PushRequest is one push of a view to a remote. It names no identity: the
+// sidecar resolves the push credentials itself (sidecar design SD6).
 type PushRequest struct {
-	Remote, View, Identity string // Remote is "origin"; View goes to --from-view and --to-view (D21)
-	RequestTimeout         time.Duration
+	Remote, View   string // Remote is "origin"; View is pushed to the view of the same name (D21)
+	RequestTimeout time.Duration
 }
 
 // PushResult is what a successful push reported.
 type PushResult struct {
 	UpToDate bool
-	Summary  string // the "Push complete: …" line from stdout, for display only
+	Summary  string // the "Push complete: …" line, for display only
 }
 
 // Remote is one configured remote of a working copy.
 type Remote struct {
 	Name    string
-	URL     ProjectURL // from ParseRemoteURL; the raw line is never kept
+	URL     ProjectURL // from ParseRemoteURL; the raw URL is never kept
 	Default bool
 }
 
@@ -65,6 +56,3 @@ type Change struct {
 	Hash, Message string
 	Authors       []Author
 }
-
-// Identity is one Atomic identity on this machine.
-type Identity struct{ Name, Email, ID, Type, Usage string }

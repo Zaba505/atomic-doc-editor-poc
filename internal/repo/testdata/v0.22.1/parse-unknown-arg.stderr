@@ -1,6 +1,0 @@
-error: unknown-arg
-cmd: atomic view create
-got: --bogus
-usage: atomic view create [OPTIONS] [NAME]
-suggestion: to pass '--bogus' as a value, use '-- --bogus'
-help: atomic view create --help

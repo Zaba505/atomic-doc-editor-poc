@@ -14,9 +14,8 @@ import (
 // fresh request ID and, when req.Expected is set, the fence of SD15 (sidecar
 // design §4.3). It returns the change the sidecar recorded.
 //
-// req.Identity is ignored, and author, identity_name and ai_authorship are
-// never set: the sidecar owns the identity and signs every record itself
-// (SD4, SD5).
+// author, identity_name and ai_authorship are never set: the sidecar owns
+// the identity and signs every record itself (SD4, SD5).
 //
 // req.Expected is the [repo.Status.State] the caller read before recording:
 // base32, RFC 4648, without padding, exactly as [Repo.Status] renders it. It

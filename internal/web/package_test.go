@@ -26,7 +26,7 @@ import (
 var sources embed.FS
 
 // TestPackageBoundary checks CLAUDE.md and design §2.2 for internal/web:
-//   - it imports neither os, os/exec, internal/atomiccli nor internal/app,
+//   - it imports neither os, nor any of os's subpackages, nor internal/app,
 //     and so uses none of os's file API;
 //   - it never names slog.Default, slog.SetDefault or package log;
 //   - it has no init function;
@@ -35,11 +35,9 @@ var sources embed.FS
 func TestPackageBoundary(t *testing.T) {
 	t.Parallel()
 	banned := map[string]bool{
-		"os":      true,
-		"os/exec": true,
-		"log":     true,
-		"github.com/Zaba505/atomic-doc-editor-poc/internal/atomiccli": true,
-		"github.com/Zaba505/atomic-doc-editor-poc/internal/app":       true,
+		"os":  true,
+		"log": true,
+		"github.com/Zaba505/atomic-doc-editor-poc/internal/app": true,
 	}
 	vars := map[string]bool{
 		"files":    true, // the embed.FS
@@ -70,7 +68,7 @@ func TestPackageBoundary(t *testing.T) {
 		for _, imp := range f.Imports {
 			path, err := strconv.Unquote(imp.Path.Value)
 			require.NoError(t, err)
-			require.False(t, banned[path], "%s imports %s", name, path)
+			require.False(t, banned[path] || strings.HasPrefix(path, "os/"), "%s imports %s", name, path)
 			if path == "log/slog" {
 				slogName = "slog"
 				if imp.Name != nil {

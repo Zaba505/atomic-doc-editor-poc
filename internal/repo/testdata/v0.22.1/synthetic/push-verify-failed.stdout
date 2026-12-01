@@ -1,7 +1,0 @@
-# Synthetic sample: push of feature that landed, but the verification pull could not connect, stdout.
-# Not captured: only a real server produces it. Every line below the header is
-# what the atomic 0.22.1 source lines cited here print, with NO_COLOR=1 and the
-# progress UI hidden. Lines starting '# ' are this header and are not output.
-# header line: https://github.com/atomicdotdev/atomic/blob/bf9893adb57dccbaa8f7e14277e02d060d74bf53/atomic-cli/src/commands/rpc.rs#L5374-L5379
-# Nothing else reaches stdout: push_changes fails, and the error returns at https://github.com/atomicdotdev/atomic/blob/bf9893adb57dccbaa8f7e14277e02d060d74bf53/atomic-cli/src/commands/rpc.rs#L5401-L5404.
-Pushing to origin (http://127.0.0.1:41234/workspaces/w/projects/p/code)

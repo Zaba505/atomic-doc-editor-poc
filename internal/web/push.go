@@ -196,9 +196,8 @@ func (u *ui) pushError(w http.ResponseWriter, r *http.Request, view string, err 
 	}
 	res.Atomic = newAtomicErr(ref.Atomic)
 	// atomic refused the push, so this isn't the editor's bug; the notes for
-	// a missing binary and a time limit still apply.
-	// The identity note repeats the Auth guidance above it.
-	if res.Atomic.Note == bugNote || res.Atomic.Note == identityMissingNote {
+	// an unreachable sidecar and a time limit still apply.
+	if res.Atomic.Note == bugNote {
 		res.Atomic.Note = ""
 	}
 	return u.pushAnswer(w, http.StatusBadGateway, res)

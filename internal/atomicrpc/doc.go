@@ -8,7 +8,6 @@
 // that connection, and [Client.Resolve] names the repository that every
 // other call, on [Repo], is about: the reads, the three local writes
 // [Repo.Record], [Repo.CreateView] and [Repo.SwitchView], and [Repo.Push].
-// Failures come back as the editor's existing [repo.Error] vocabulary (§4.4),
-// so the packages that consume internal/repo's errors keep working when the
-// adapter is swapped.
+// Failures come back as the editor's [repo.Error] vocabulary (§4.4), which
+// the editor and the web UI already speak.
 package atomicrpc

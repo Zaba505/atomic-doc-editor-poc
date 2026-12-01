@@ -434,7 +434,7 @@ func TestOverviewContext(t *testing.T) {
 		require.Equal(t, []string{"Status", "Views"}, r.Ops())
 		for _, call := range r.Calls() {
 			require.True(t, call.HasDeadline, call.Op)
-			require.Equal(t, start.Add(c.CLITimeout), call.Deadline, call.Op)
+			require.Equal(t, start.Add(c.RPCTimeout), call.Deadline, call.Op)
 			require.NoError(t, call.Err, call.Op)
 		}
 	})

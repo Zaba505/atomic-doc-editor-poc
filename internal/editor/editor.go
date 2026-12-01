@@ -23,8 +23,8 @@ import (
 	"github.com/Zaba505/atomic-doc-editor-poc/internal/workspace"
 )
 
-// Repo is what the editor needs of atomic. *repo.Repo implements it. Later
-// stories widen it with the methods they use.
+// Repo is what the editor needs of atomic. *atomicrpc.Repo, the sidecar's
+// client, implements it.
 type Repo interface {
 	Status(ctx context.Context) (repo.Status, error)
 	Views(ctx context.Context) (repo.ViewList, error)
@@ -59,7 +59,7 @@ type Config struct {
 	Lifetime context.Context // done at shutdown; mutations derive from it (D13)
 	Cloned   *repo.ViewList  // optional: the views right after a clone in this run (D20)
 
-	LockWait, CLITimeout, PushTimeout, RequestTimeout time.Duration
+	LockWait, RPCTimeout, PushTimeout, RequestTimeout time.Duration
 }
 
 // check names every missing required field of c in one error, or returns nil
@@ -83,7 +83,7 @@ func (c Config) check() error {
 		d    time.Duration
 	}{
 		{"LockWait", c.LockWait},
-		{"CLITimeout", c.CLITimeout},
+		{"RPCTimeout", c.RPCTimeout},
 		{"PushTimeout", c.PushTimeout},
 		{"RequestTimeout", c.RequestTimeout},
 	} {
@@ -193,9 +193,9 @@ func (s *Service) holding() string {
 	return s.holder
 }
 
-// status runs Repo.Status under context.WithTimeout(base, CLITimeout).
+// status runs Repo.Status under context.WithTimeout(base, RPCTimeout).
 func (s *Service) status(base context.Context) (repo.Status, error) {
-	ctx, cancel := context.WithTimeout(base, s.cfg.CLITimeout)
+	ctx, cancel := context.WithTimeout(base, s.cfg.RPCTimeout)
 	defer cancel()
 	st, err := s.cfg.Repo.Status(ctx)
 	if err != nil {
@@ -204,9 +204,9 @@ func (s *Service) status(base context.Context) (repo.Status, error) {
 	return st, nil
 }
 
-// tracked runs Repo.Tracked under context.WithTimeout(base, CLITimeout).
+// tracked runs Repo.Tracked under context.WithTimeout(base, RPCTimeout).
 func (s *Service) tracked(base context.Context, p workspace.Path) (bool, error) {
-	ctx, cancel := context.WithTimeout(base, s.cfg.CLITimeout)
+	ctx, cancel := context.WithTimeout(base, s.cfg.RPCTimeout)
 	defer cancel()
 	ok, err := s.cfg.Repo.Tracked(ctx, p.String())
 	if err != nil {

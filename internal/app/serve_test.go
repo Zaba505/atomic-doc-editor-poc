@@ -24,9 +24,9 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/z5labs/humus/http/httpserver/httpservertest"
 	"github.com/z5labs/humus/humustest"
+	"google.golang.org/protobuf/proto"
 
-	"github.com/Zaba505/atomic-doc-editor-poc/internal/atomiccli"
-	"github.com/Zaba505/atomic-doc-editor-poc/internal/atomiccli/atomicclitest"
+	"github.com/Zaba505/atomic-doc-editor-poc/internal/atomicpb"
 	"github.com/Zaba505/atomic-doc-editor-poc/internal/web"
 )
 
@@ -121,7 +121,7 @@ func noRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastRe
 func connect(t *testing.T, r *serviceRun) *session {
 	t.Helper()
 	link, fingerprint := printed(t, r)
-	require.Equal(t, r.addr, link.Host)
+	require.Equal(t, r.linkAddr, link.Host)
 	require.Equal(t, "/", link.Path)
 
 	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, link.String(), nil)
@@ -165,7 +165,7 @@ func connect(t *testing.T, r *serviceRun) *session {
 
 // url is the absolute URL of target on the app.
 func (s *session) url(target string) string {
-	return "https://" + s.run.addr + target
+	return "https://" + s.run.linkAddr + target
 }
 
 // do sends req, with the session cookie once login has been called, and
@@ -200,119 +200,21 @@ func (s *session) login() {
 	s.cookie = s.granted
 }
 
-// The atomic calls the serving tests add to the startup's, with the output
-// atomic 0.22.1 gives.
-
-// readmeStatusStep is status with README.md modified.
-func readmeStatusStep(th *humustest.Host) atomicclitest.Step {
-	return atomicclitest.Step{
-		Args: []string{"--no-color", "status", "--json"},
-		Result: atomiccli.Result{Stdout: []byte(`{
-  "schema_version": 1,
-  "repository_root": "` + th.Path("work") + `",
-  "view": "dev",
-  "state": "LOSEUDDI5RFQNDGHMGN6AAGPYIQTPCC4GIZYWAWGBSHUHTP3D6HA",
-  "clean": false,
-  "needs_reindex": false,
-  "stale_index_count": 0,
-  "entries": [
-    {
-      "path": "README.md",
-      "status": "modified",
-      "code": "M",
-      "details": null
-    }
-  ]
-}
-`)},
-	}
-}
-
-// trackedStep is log answering that README.md has a change.
-func trackedStep() atomicclitest.Step {
-	return atomicclitest.Step{
-		Args: []string{"--no-color", "log", "--format=json", "--all", "--path=README.md"},
-		Result: atomiccli.Result{Stdout: []byte(`[
-  {
-    "sequence": 1,
-    "hash": "5CG7BQZXBGXB4ZWWB4F7HCSXMNQP2HYJ7X6VUIJJ3W4SJ2EDNYLA",
-    "state": "G3IPDFV4YS3KGK23ROF6IDLP5FSMAF7KHURMIHUUVM4FZNJ4BYXQ",
-    "message": "golden sample",
-    "authors": [
-      {
-        "name": "golden",
-        "email": "golden@example.invalid"
-      }
-    ],
-    "timestamp": "2026-11-30T00:42:52.162952315+00:00",
-    "is_tagged": false
-  }
-]
-`)},
-	}
-}
-
-// recordedHash is the hash of the change the record step makes.
-const recordedHash = "WQ7MKD3UFPV2HOAJ5NIZ4XB6GLRTYC2SEW3KJD7PQMVHU5LNAXFA"
-
-// recordSteps are record and the change read that follows it.
-func recordSteps(message string) []atomicclitest.Step {
-	return []atomicclitest.Step{
-		{
-			Args: []string{"--no-color", "record", "--message=" + message, "--", "README.md"},
-			Result: atomiccli.Result{Stdout: []byte("[dev 3/" + recordedHash[:12] + "] " + message + "\n" +
-				" 1 file changed, +2 vertices, ~0 edges, 14 bytes\n" +
-				" 1 line (+1 -0 ~0)\n" +
-				" 2 tokens (+2 -0 ~0)\n" +
-				" README.md\n")},
-		},
-		{
-			Args: []string{"--no-color", "change", "--format=json", "--", recordedHash[:12]},
-			Result: atomiccli.Result{Stdout: []byte(`{
-  "hash": "` + recordedHash + `",
-  "message": "` + message + `",
-  "authors": [
-    {
-      "name": "golden",
-      "email": "golden@example.invalid"
-    }
-  ],
-  "timestamp": "2000-01-01T00:00:00+00:00",
-  "dependencies": [],
-  "hunks": [
-    {
-      "hunk_type": "Edit",
-      "path": "README.md"
-    }
-  ],
-  "has_provenance": false
-}`)},
-		},
-	}
-}
-
-// requireRecordCall requires that the script was asked to record exactly
-// README.md with message, naming no identity: atomic signs with its default
-// (sidecar design §4.6).
-func requireRecordCall(t *testing.T, r *serviceRun, message string) {
-	t.Helper()
-	var records [][]string
-	for _, c := range r.script.Calls() {
-		if len(c.Args) > 1 && c.Args[1] == "record" {
-			records = append(records, c.Args[1:])
+// callsOf is the requests of every call of method the sidecar served, in
+// order.
+func callsOf[M proto.Message](r *serviceRun, method string) []M {
+	var out []M
+	for _, c := range r.sidecar.Calls() {
+		if c.method == method {
+			out = append(out, c.req.(M))
 		}
 	}
-	require.Equal(t, [][]string{{"record", "--message=" + message, "--", "README.md"}}, records)
+	return out
 }
 
 func TestServeLinkAndCertificate(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		r := startService(t, serviceOptions{
-			before: existingClone(t),
-			steps: func(th *humustest.Host) []atomicclitest.Step {
-				return append([]atomicclitest.Step{versionStep("atomic 0.22.1")}, verifySteps(th)...)
-			},
-		})
+		r := startService(t, serviceOptions{})
 		r.listening(t)
 
 		// The token is the first 32 bytes of the seeded stream, and the
@@ -347,30 +249,18 @@ func TestServeLinkAndCertificate(t *testing.T) {
 		require.NoError(t, err)
 
 		r.stop(t)
-		r.done(t)
 	})
 }
 
 func TestServeSession(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		r := startService(t, serviceOptions{
-			before: existingClone(t),
-			steps: func(th *humustest.Host) []atomicclitest.Step {
-				return append(append([]atomicclitest.Step{versionStep("atomic 0.22.1")}, verifySteps(th)...),
-					// GET / with the cookie: the tree, the changes panel and
-					// the overview.
-					statusStep(th),
-					statusStep(th),
-					statusStep(th), viewsStep(th),
-				)
-			},
-		})
+		r := startService(t, serviceOptions{})
 		r.listening(t)
 		s := connect(t, r)
 
 		resp, body := s.get(t, "/", false)
 		require.Equal(t, http.StatusForbidden, resp.StatusCode, "body: %s", body)
-		require.Len(t, r.script.Calls(), 1+len(verifySteps(r.th)), "a request without the session reached atomic")
+		require.Equal(t, startupMethods(), r.sidecar.Methods(), "a request without the session reached the sidecar")
 
 		s.login()
 		resp, body = s.get(t, "/", false)
@@ -379,33 +269,19 @@ func TestServeSession(t *testing.T) {
 		require.Contains(t, body, `<div id="banner">`)
 
 		r.stop(t)
-		r.done(t)
 	})
 }
 
-func TestServeOpenSaveRecord(t *testing.T) {
+// TestServeOpenSaveRecordPush runs the whole stack, web, editor, atomicrpc
+// and the fake sidecar: it opens README.md, saves it, records it and
+// pushes the view.
+func TestServeOpenSaveRecordPush(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		const (
 			saved   = "# p\n\nEdited in the browser.\n"
 			message = "edit the readme"
 		)
-		r := startService(t, serviceOptions{
-			before: existingClone(t),
-			steps: func(th *humustest.Host) []atomicclitest.Step {
-				steps := append([]atomicclitest.Step{versionStep("atomic 0.22.1")}, verifySteps(th)...)
-				// GET /files/README.md: status, and log, since a clean
-				// file has no entry.
-				steps = append(steps, statusStep(th), trackedStep())
-				// PUT /files/README.md: status and log before the write,
-				// status after it.
-				steps = append(steps, statusStep(th), trackedStep(), readmeStatusStep(th))
-				// POST /changes: status, the record, then the fresh panel's
-				// status.
-				steps = append(steps, readmeStatusStep(th))
-				steps = append(steps, recordSteps(message)...)
-				return append(steps, statusStep(th))
-			},
-		})
+		r := startService(t, serviceOptions{})
 		r.listening(t)
 		s := connect(t, r)
 		s.login()
@@ -414,7 +290,7 @@ func TestServeOpenSaveRecord(t *testing.T) {
 		files := r.th.Filesystem()
 		disk, err := files.ReadFile(r.th.Path("work/README.md"))
 		require.NoError(t, err)
-		require.NotEmpty(t, disk)
+		require.Equal(t, readme, string(disk))
 		resp, body := s.get(t, "/files/README.md", true)
 		require.Equal(t, http.StatusOK, resp.StatusCode, "body: %s", body)
 		require.Contains(t, body, ">\n"+html.EscapeString(string(disk))+"</textarea>")
@@ -447,30 +323,51 @@ func TestServeOpenSaveRecord(t *testing.T) {
 		req.Header.Set("HX-Request", "true")
 		resp, body = s.do(t, req)
 		require.Equal(t, http.StatusOK, resp.StatusCode, "body: %s", body)
-		require.Contains(t, body, `<div id="flash" hx-swap-oob="true" aria-live="polite"><p class="flash flash-ok" role="status">Recorded `+recordedHash[:12]+` “`+message+`” on view dev (1 file) as golden</p></div>`)
-		requireRecordCall(t, r, message)
+		require.Contains(t, body, `<div id="flash" hx-swap-oob="true" aria-live="polite"><p class="flash flash-ok" role="status">Recorded `+recordedHash()[:12]+` “`+message+`” on view dev (1 file) as golden</p></div>`)
+
+		// The record names exactly README.md, is fenced on the status the
+		// editor read (SD15), and names no identity (SD4).
+		records := callsOf[*atomicpb.RecordRequest](r, "Record")
+		require.Len(t, records, 1)
+		rec := records[0]
+		require.Equal(t, message, rec.GetMessage())
+		require.Equal(t, []string{"README.md"}, rec.GetPaths())
+		require.True(t, proto.Equal(hashOf([]byte(readme)), rec.GetExpected().GetMerkleRoot()), "expected %v", rec.GetExpected())
+		require.Nil(t, rec.Author)
+		require.Nil(t, rec.IdentityName)
+		require.NotEmpty(t, rec.GetMeta().GetRequestId())
+
+		// Push.
+		values = url.Values{"view": {"dev"}}
+		req, err = http.NewRequestWithContext(t.Context(), http.MethodPost, s.url("/push"), strings.NewReader(values.Encode()))
+		require.NoError(t, err)
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.Header.Set("HX-Request", "true")
+		resp, body = s.do(t, req)
+		require.Equal(t, http.StatusOK, resp.StatusCode, "body: %s", body)
+		require.Contains(t, body, "Pushed view dev to origin as golden.")
+		require.Contains(t, body, "Push complete: 1 changes stored, 1 views declared")
+
+		pushes := callsOf[*atomicpb.PushChangesRequest](r, "PushChanges")
+		require.Len(t, pushes, 1)
+		push := pushes[0]
+		require.Equal(t, "origin", push.GetRemote())
+		require.Equal(t, "dev", push.GetFromView())
+		require.Equal(t, "dev", push.GetToView())
+		require.Equal(t, uint64(60), push.GetTimeoutSecs())
+		require.Nil(t, push.Identity)
+		require.Empty(t, push.AuthHeaders)
+		require.Nil(t, push.RemoteUrl)
 
 		r.stop(t)
-		r.done(t)
+		r.requireClosed(t)
 	})
 }
 
 func TestServeBanners(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := startService(t, serviceOptions{
-			before: existingClone(t),
-			steps: func(th *humustest.Host) []atomicclitest.Step {
-				return []atomicclitest.Step{
-					versionStep("atomic 0.23.0"),
-					statusStep(th), remotesStep(), viewsStep(th),
-					noWhoamiStep(),
-					// GET /: the tree, the changes panel and the overview,
-					// none of which asks for an identity.
-					statusStep(th),
-					statusStep(th),
-					statusStep(th), viewsStep(th),
-				}
-			},
+			sidecar: func(_ *humustest.Host, f *fakeSidecar) { f.implementation = "0.23.0" },
 		})
 		r.listening(t)
 		s := connect(t, r)
@@ -491,6 +388,44 @@ func TestServeBanners(t *testing.T) {
 		require.NotContains(t, body, "no-identity", "body: %s", body)
 
 		r.stop(t)
-		r.done(t)
+	})
+}
+
+// TestServeUnspecifiedAddr is SD14: listening on 0.0.0.0, the link names
+// 127.0.0.1, the certificate names localhost and 127.0.0.1 only, and the
+// host check accepts what it accepts on the default address.
+func TestServeUnspecifiedAddr(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := startService(t, serviceOptions{env: map[string]string{
+			"DOCEDIT_ADDR":                   "0.0.0.0:8443",
+			"DOCEDIT_ALLOW_UNSPECIFIED_ADDR": "true",
+		}})
+		r.listening(t)
+
+		link, _ := printed(t, r)
+		require.Equal(t, "127.0.0.1:8443", link.Host)
+
+		s := connect(t, r)
+		require.Equal(t, []string{"localhost"}, s.leaf.DNSNames)
+		require.Len(t, s.leaf.IPAddresses, 1)
+		require.True(t, s.leaf.IPAddresses[0].Equal(net.IPv4(127, 0, 0, 1)), "IP SAN %v", s.leaf.IPAddresses[0])
+		s.login()
+
+		for host, want := range map[string]int{
+			"127.0.0.1:8443":   http.StatusOK,
+			"localhost:8443":   http.StatusOK,
+			"[::1]:8443":       http.StatusOK,
+			"0.0.0.0:8443":     http.StatusMisdirectedRequest,
+			"192.168.1.2:8443": http.StatusMisdirectedRequest,
+			"127.0.0.1:9000":   http.StatusMisdirectedRequest,
+		} {
+			req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, s.url("/"), nil)
+			require.NoError(t, err)
+			req.Host = host
+			resp, body := s.do(t, req)
+			require.Equal(t, want, resp.StatusCode, "Host %s: %s", host, body)
+		}
+
+		r.stop(t)
 	})
 }

@@ -194,7 +194,6 @@ func TestPushNoIdentity(t *testing.T) {
 		require.NoError(t, err)
 		require.Nil(t, got.Authors)
 		require.Len(t, r.Pushes(), 1)
-		require.Empty(t, r.Pushes()[0].Identity)
 	})
 	t.Run("the request never carries an identity after a record either", func(t *testing.T) {
 		t.Parallel()
@@ -208,9 +207,7 @@ func TestPushNoIdentity(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, []repo.Author{alice}, got.Authors)
 		require.Len(t, r.Pushes(), 1)
-		require.Empty(t, r.Pushes()[0].Identity)
 		require.Len(t, r.Records(), 1)
-		require.Empty(t, r.Records()[0].Identity)
 	})
 }
 
@@ -314,7 +311,7 @@ func TestPushPlan(t *testing.T) {
 		for _, call := range planCalls {
 			ops = append(ops, call.Op)
 			require.True(t, call.HasDeadline, call.Op)
-			require.Equal(t, start.Add(c.CLITimeout), call.Deadline, call.Op)
+			require.Equal(t, start.Add(c.RPCTimeout), call.Deadline, call.Op)
 			require.ErrorIs(t, call.Err, context.Canceled, "%s's context derives from the request's", call.Op)
 		}
 		require.Equal(t, []string{"Status", "Views", "Remotes"}, ops)
@@ -365,12 +362,10 @@ func TestPushAtomicRefusals(t *testing.T) {
 		{repo.Diverged, editor.Diverged, ""},
 		{repo.RemoteRejected, editor.RemoteRejected, ""},
 		{repo.Auth, editor.Auth, "atomic.storage refused the sidecar's identity"},
-		{repo.IdentityMissing, editor.Auth, "atomic.storage refused the sidecar's identity"},
 		{repo.RemoteNotFound, editor.RemoteNotFound, ""},
 		{repo.Offline, editor.Offline, ""},
 		{repo.Timeout, editor.Offline, ""},
 		{repo.PushUnverified, editor.PushFailed, ""},
-		{repo.Conflict, editor.PushFailed, ""},
 		{repo.Locked, editor.Locked, lockedMessage},
 	}
 	for _, tc := range cases {
@@ -420,14 +415,11 @@ func TestPushAtomicRefusals(t *testing.T) {
 func TestPushFailures(t *testing.T) {
 	t.Parallel()
 	cases := map[string]error{
-		"RemoteNotConfigured":           &repo.Error{Op: "push", Kind: repo.RemoteNotConfigured, Message: "no remote " + originURL, Exit: 1},
-		"Internal":                      &repo.Error{Op: "push", Kind: repo.Internal, Message: "alice " + originURL, Exit: 1},
-		"Panic":                         &repo.Error{Op: "push", Kind: repo.Panic, Exit: 101},
-		"InvalidArgument":               &repo.Error{Op: "push", Kind: repo.InvalidArgument, Exit: 2},
-		"CLIMissing":                    &repo.Error{Op: "push", Kind: repo.CLIMissing, Exit: -1},
-		"ErrSchema":                     fmt.Errorf("push output: %w", repo.ErrSchema),
-		"ErrSchema in a refusal's Kind": &repo.Error{Op: "push", Kind: repo.PushUnverified, Exit: 0, Err: repo.ErrSchema},
-		"not a repo.Error":              errors.New("pushing alice to " + originURL + " broke"),
+		"RemoteNotConfigured": &repo.Error{Op: "push", Kind: repo.RemoteNotConfigured, Message: "no remote " + originURL, Exit: 1},
+		"Internal":            &repo.Error{Op: "push", Kind: repo.Internal, Message: "alice " + originURL, Exit: 1},
+		"InvalidArgument":     &repo.Error{Op: "push", Kind: repo.InvalidArgument, Exit: 2},
+		"Unavailable":         &repo.Error{Op: "push", Kind: repo.Unavailable},
+		"not a repo.Error":    errors.New("pushing alice to " + originURL + " broke"),
 	}
 	for name, boom := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -513,7 +505,7 @@ func TestPushContext(t *testing.T) {
 			require.Equal(t, []string{"Status", "Push", "Views"}, r.Ops())
 			for _, call := range []call{calls[0], calls[2]} {
 				require.True(t, call.HasDeadline, call.Op)
-				require.Equal(t, start.Add(c.CLITimeout), call.Deadline, call.Op)
+				require.Equal(t, start.Add(c.RPCTimeout), call.Deadline, call.Op)
 			}
 			require.NoError(t, calls[2].Err, "the Views after the push runs under the lifetime")
 		})

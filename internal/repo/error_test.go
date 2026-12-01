@@ -48,8 +48,8 @@ func TestError_Unwrap(t *testing.T) {
 
 	t.Run("path error", func(t *testing.T) {
 		t.Parallel()
-		pe := &fs.PathError{Op: "fork/exec", Path: "/usr/bin/atomic", Err: fs.ErrNotExist}
-		e := &repo.Error{Op: "status", Kind: repo.CLIMissing, Err: pe}
+		pe := &fs.PathError{Op: "dial", Path: "/run/atomicd/atomicd.sock", Err: fs.ErrNotExist}
+		e := &repo.Error{Op: "status", Kind: repo.Unavailable, Err: pe}
 		require.Same(t, pe, e.Unwrap())
 
 		var got *fs.PathError
@@ -76,20 +76,18 @@ func TestError_Unwrap(t *testing.T) {
 func TestKind_String(t *testing.T) {
 	t.Parallel()
 	kinds := []repo.Kind{
-		repo.CLIMissing, repo.Timeout, repo.MovedWorkingCopy, repo.Locked,
-		repo.IdentityMissing, repo.NothingToRecord, repo.ConflictMarkers,
+		repo.Timeout, repo.Locked, repo.NothingToRecord, repo.ConflictMarkers,
 		repo.UnrecordedChanges, repo.ViewExists, repo.ViewNotFound,
-		repo.InvalidArgument, repo.NotRepository, repo.TargetExists,
-		repo.Diverged, repo.PushUnverified, repo.Conflict,
-		repo.RemoteNotConfigured, repo.Auth, repo.RemoteNotFound,
-		repo.Offline, repo.RemoteRejected, repo.Internal, repo.Panic,
+		repo.InvalidArgument, repo.NotRepository, repo.Diverged,
+		repo.PushUnverified, repo.RemoteNotConfigured, repo.Auth,
+		repo.RemoteNotFound, repo.Offline, repo.RemoteRejected, repo.Internal,
 		repo.Unavailable, repo.Stale,
 	}
-	require.Len(t, kinds, 25)
+	require.Len(t, kinds, 19)
 
 	seen := map[string]bool{}
-	for _, k := range kinds {
-		require.NotEqual(t, repo.Kind(0), k)
+	for i, k := range kinds {
+		require.Equal(t, repo.Kind(i+1), k, "kinds are numbered from 1, in order")
 		s := k.String()
 		require.NotEmpty(t, s)
 		require.NotContains(t, s, "Kind(")
@@ -102,24 +100,11 @@ func TestKind_String(t *testing.T) {
 	require.Equal(t, "Unavailable", repo.Unavailable.String())
 	require.Equal(t, "Stale", repo.Stale.String())
 	require.Equal(t, "Kind(0)", repo.Kind(0).String())
-	require.Equal(t, "Kind(26)", repo.Kind(26).String())
+	require.Equal(t, "Kind(20)", repo.Kind(20).String())
 	require.Equal(t, "Kind(-1)", repo.Kind(-1).String())
-}
-
-// TestKind_values pins the numeric value of every kind: the sidecar's kinds
-// were added after the CLI's, so no earlier value changed.
-func TestKind_values(t *testing.T) {
-	t.Parallel()
-	require.Equal(t, repo.Kind(1), repo.CLIMissing)
-	require.Equal(t, repo.Kind(23), repo.Panic)
-	require.Equal(t, repo.Kind(24), repo.Unavailable)
-	require.Equal(t, repo.Kind(25), repo.Stale)
 }
 
 func TestSentinels(t *testing.T) {
 	t.Parallel()
-	require.EqualError(t, repo.ErrNoIdentity, "repo: no default Atomic identity")
-	require.EqualError(t, repo.ErrIdentityNotFound, "repo: Atomic identity not found")
 	require.EqualError(t, repo.ErrInvalidViewName, "repo: invalid view name")
-	require.EqualError(t, repo.ErrSchema, "repo: unexpected atomic output")
 }

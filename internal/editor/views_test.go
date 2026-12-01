@@ -269,7 +269,7 @@ func TestSwitchViewErrors(t *testing.T) {
 		require.Same(t, re, ref.Atomic)
 	})
 
-	for _, kind := range []repo.Kind{repo.Internal, repo.Timeout, repo.CLIMissing} {
+	for _, kind := range []repo.Kind{repo.Internal, repo.Timeout, repo.Unavailable} {
 		t.Run("atomic's "+kind.String()+" is a *SwitchFailed with Current from a fresh Status", func(t *testing.T) {
 			t.Parallel()
 			re := atomicError("view switch", kind)
@@ -735,7 +735,7 @@ func TestViewsContext(t *testing.T) {
 					mutations++
 					require.NoError(t, call.Err, "%s doesn't derive from the request", call.Op)
 					require.True(t, call.HasDeadline, call.Op)
-					require.Equal(t, start.Add(c.CLITimeout), call.Deadline, call.Op)
+					require.Equal(t, start.Add(c.RPCTimeout), call.Deadline, call.Op)
 				default:
 					require.ErrorIs(t, call.Err, context.Canceled, "%s runs under the request", call.Op)
 				}

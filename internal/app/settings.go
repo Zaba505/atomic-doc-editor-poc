@@ -4,50 +4,34 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io/fs"
 	"math"
 	"net"
 	"net/netip"
 	"path/filepath"
-	"regexp"
 	"strconv"
-	"strings"
 	"time"
-	"unicode"
 
 	"github.com/z5labs/bedrock"
 	"github.com/z5labs/bedrock/config"
 	"github.com/z5labs/humus/http/httpserver"
 
-	"github.com/Zaba505/atomic-doc-editor-poc/internal/atomiccli"
 	"github.com/Zaba505/atomic-doc-editor-poc/internal/repo"
 )
 
 // Settings are the editor's settings, read from the DOCEDIT_* environment
-// variables by [ReadSettings] (design §6).
+// variables by [ReadSettings] (design §6, sidecar design §6).
 type Settings struct {
 	Project        repo.ProjectURL     // DOCEDIT_PROJECT_URL
 	WorkDir        string              // DOCEDIT_WORKDIR: absolute and clean
-	View           string              // DOCEDIT_VIEW
-	Atomic         string              // DOCEDIT_ATOMIC, or atomic found on PATH
-	Identity       string              // DOCEDIT_IDENTITY; "" when unset
-	Home           string              // HOME
+	Socket         string              // DOCEDIT_ATOMICD_SOCKET: absolute
 	MaxFileBytes   int64               // DOCEDIT_MAX_FILE_BYTES
-	CLITimeout     time.Duration       // DOCEDIT_CLI_TIMEOUT
+	RPCTimeout     time.Duration       // DOCEDIT_RPC_TIMEOUT
 	PushTimeout    time.Duration       // DOCEDIT_PUSH_TIMEOUT
-	CloneTimeout   time.Duration       // DOCEDIT_CLONE_TIMEOUT
 	RequestTimeout time.Duration       // DOCEDIT_REQUEST_TIMEOUT
 	Port           string              // DOCEDIT_ADDR's port
+	LinkAddr       string              // the host:port the startup link names: DOCEDIT_ADDR, or 127.0.0.1:<port> when its host is unspecified
 	CertHosts      []string            // the certificate's names (D12)
 	HTTP           httpserver.Settings // Addr and the server limits; TLS stays nil until Init (#31)
-}
-
-// SettingsFiles is what ReadSettings needs of a filesystem: the working
-// directory, for a relative DOCEDIT_WORKDIR, and Stat, for the atomic
-// binary.
-type SettingsFiles interface {
-	Getwd() (string, error)
-	Stat(name string) (fs.FileInfo, error)
 }
 
 const (
@@ -57,17 +41,14 @@ const (
 	maxFileBytes = 10 << 20
 )
 
-// viewName is the shape of DOCEDIT_VIEW.
-var viewName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$`)
-
 // ReadSettings reads the editor's settings from env, and from files only to
-// resolve a relative DOCEDIT_WORKDIR and to check the atomic binary.
+// resolve a relative DOCEDIT_WORKDIR.
 //
 // Every problem is reported at once: the error is the errors.Join of one
 // *config.Error per failing variable, named after it, so it renders one
 // "config NAME: ..." line each and humus exits 78. A check that spans two
 // variables runs only when both read cleanly, so no variable is named twice.
-func ReadSettings(ctx context.Context, env bedrock.Environment, files SettingsFiles) (Settings, error) {
+func ReadSettings(ctx context.Context, env bedrock.Environment, files Files) (Settings, error) {
 	duration := func(name string) config.Value[time.Duration] {
 		return config.Env(env, name).Parse(time.ParseDuration)
 	}
@@ -92,8 +73,18 @@ func ReadSettings(ctx context.Context, env bedrock.Environment, files SettingsFi
 			r.Get(write.Default(0))
 		}
 
+		// DOCEDIT_ADDR's host may be unspecified only when
+		// DOCEDIT_ALLOW_UNSPECIFIED_ADDR says so (sidecar design SD14).
+		allow := r.Get(succeeded(config.Env(env, "DOCEDIT_ALLOW_UNSPECIFIED_ADDR").Parse(strconv.ParseBool).Default(false)))
+		addr := config.Env(env, "DOCEDIT_ADDR").Default(defaultAddr)
 		http := httpserver.DefaultSettings()
-		http.Addr = r.Get(config.Env(env, "DOCEDIT_ADDR").Default(defaultAddr).Validate(checkAddr))
+		if allow.ok {
+			http.Addr = r.Get(addr.Validate(checkAddr(allow.v)))
+		} else {
+			// DOCEDIT_ALLOW_UNSPECIFIED_ADDR is already reported: check
+			// only what DOCEDIT_ADDR can say about itself.
+			http.Addr = r.Get(addr.Validate(checkAddr(true)))
+		}
 		http.ReadHeaderTimeout = r.Get(duration("DOCEDIT_READ_HEADER_TIMEOUT").Default(2 * time.Second).Validate(httpserver.CheckReadHeaderTimeout))
 		http.ReadTimeout = r.Get(duration("DOCEDIT_READ_TIMEOUT").Default(30 * time.Second).Validate(httpserver.CheckReadTimeout))
 		http.WriteTimeout = writeTimeout
@@ -103,14 +94,10 @@ func ReadSettings(ctx context.Context, env bedrock.Environment, files SettingsFi
 		return Settings{
 			Project:        r.Get(config.Env(env, "DOCEDIT_PROJECT_URL").Parse(repo.ParseProjectURL)),
 			WorkDir:        r.Get(config.Env(env, "DOCEDIT_WORKDIR").Parse(workDir(files))),
-			View:           r.Get(config.Env(env, "DOCEDIT_VIEW").Default("dev").Validate(checkView)),
-			Atomic:         r.Get(atomicBinary(env, files)),
-			Identity:       r.Get(config.Env(env, "DOCEDIT_IDENTITY").Validate(checkIdentity).Default("")),
-			Home:           r.Get(config.Env(env, "HOME").Validate(checkAbsolute)),
+			Socket:         r.Get(config.Env(env, "DOCEDIT_ATOMICD_SOCKET").Validate(checkAbsolute)),
 			MaxFileBytes:   r.Get(config.Env(env, "DOCEDIT_MAX_FILE_BYTES").Parse(config.ParseInt64).Default(1 << 20).Validate(checkFileBytes)),
-			CLITimeout:     r.Get(positive("DOCEDIT_CLI_TIMEOUT", 60*time.Second)),
+			RPCTimeout:     r.Get(positive("DOCEDIT_RPC_TIMEOUT", 60*time.Second)),
 			PushTimeout:    push.v,
-			CloneTimeout:   r.Get(positive("DOCEDIT_CLONE_TIMEOUT", 15*time.Minute)),
 			RequestTimeout: r.Get(duration("DOCEDIT_REQUEST_TIMEOUT").Default(60 * time.Second).Validate(checkRequestTimeout)),
 			HTTP:           http,
 		}
@@ -120,9 +107,13 @@ func ReadSettings(ctx context.Context, env bedrock.Environment, files SettingsFi
 	}
 
 	// DOCEDIT_ADDR passed checkAddr, so it splits and its host is
-	// localhost or a loopback IP.
+	// localhost, a loopback IP or, when allowed, the unspecified address.
 	host, port, _ := net.SplitHostPort(s.HTTP.Addr)
 	s.Port = port
+	s.LinkAddr = s.HTTP.Addr
+	if isUnspecifiedHost(host) {
+		s.LinkAddr = net.JoinHostPort("127.0.0.1", port)
+	}
 	s.CertHosts = certHosts(host)
 	return s, nil
 }
@@ -142,7 +133,7 @@ func succeeded[T any](v config.Value[T]) config.Value[read[T]] {
 
 // workDir makes a DOCEDIT_WORKDIR value absolute and clean. Getwd is called
 // only for a relative value.
-func workDir(files SettingsFiles) func(string) (string, error) {
+func workDir(files Files) func(string) (string, error) {
 	return func(v string) (string, error) {
 		if v == "" {
 			return "", errors.New("must not be empty")
@@ -157,49 +148,6 @@ func workDir(files SettingsFiles) func(string) (string, error) {
 		return filepath.Clean(v), nil
 	}
 }
-
-// atomicBinary is DOCEDIT_ATOMIC, which must be absolute and exist, or when
-// it is unset, atomic found on PATH. Every error is named DOCEDIT_ATOMIC.
-func atomicBinary(env bedrock.Environment, files SettingsFiles) config.Value[string] {
-	return config.Env(env, "PATH").Default("").FlatMap(func(path string) config.Value[string] {
-		return config.Env(env, "DOCEDIT_ATOMIC").
-			Validate(func(bin string) error {
-				if err := checkAbsolute(bin); err != nil {
-					return err
-				}
-				if _, err := files.Stat(bin); err != nil {
-					return err
-				}
-				return nil
-			}).
-			// An empty DOCEDIT_ATOMIC fails the check above, so "" here
-			// means it is unset.
-			Default("").
-			Parse(func(bin string) (string, error) {
-				if bin != "" {
-					return bin, nil
-				}
-				found, err := atomiccli.LookPath(path, "atomic", files.Stat)
-				if errors.Is(err, atomiccli.ErrNotFound) {
-					return "", notOnPath{path: path, err: err}
-				}
-				return found, err
-			})
-	})
-}
-
-// notOnPath is the §3.3 error for an atomic that LookPath could not find. It
-// still matches atomiccli.ErrNotFound.
-type notOnPath struct {
-	path string
-	err  error
-}
-
-func (e notOnPath) Error() string {
-	return "atomic not found on PATH (" + e.path + "); install atomic 0.22.x or set DOCEDIT_ATOMIC"
-}
-
-func (e notOnPath) Unwrap() error { return e.err }
 
 func checkPositive(d time.Duration) error {
 	if d <= 0 {
@@ -226,25 +174,6 @@ func checkAbsolute(p string) error {
 	return nil
 }
 
-func checkView(v string) error {
-	if !viewName.MatchString(v) {
-		return errors.New("must be 1 to 100 of A-Z, a-z, 0-9, '.', '_' and '-', starting with a letter or digit")
-	}
-	return nil
-}
-
-func checkIdentity(v string) error {
-	switch {
-	case v == "":
-		return errors.New("must not be empty when set")
-	case strings.HasPrefix(v, "-"):
-		return errors.New("must not start with '-'")
-	case strings.ContainsFunc(v, unicode.IsControl):
-		return errors.New("must not contain control characters")
-	}
-	return nil
-}
-
 func checkFileBytes(n int64) error {
 	if n < minFileBytes || n > maxFileBytes {
 		return fmt.Errorf("must be from %d to %d bytes", minFileBytes, maxFileBytes)
@@ -259,20 +188,29 @@ func checkRequestTimeout(d time.Duration) error {
 	return nil
 }
 
-// checkAddr accepts a host:port that httpserver can listen on, whose host is
-// localhost or a loopback IP literal, and whose port is not 0.
-func checkAddr(addr string) error {
-	if err := httpserver.CheckAddr(addr); err != nil {
-		return err
+// checkAddr returns the check of DOCEDIT_ADDR. It accepts a host:port that
+// httpserver can listen on, whose host is localhost or a loopback IP literal,
+// or, when allowUnspecified is true, the unspecified address 0.0.0.0 or ::,
+// and whose port is not 0.
+func checkAddr(allowUnspecified bool) func(string) error {
+	return func(addr string) error {
+		if err := httpserver.CheckAddr(addr); err != nil {
+			return err
+		}
+		host, port, _ := net.SplitHostPort(addr)
+		switch {
+		case isLoopbackHost(host):
+		case allowUnspecified && isUnspecifiedHost(host):
+		case isUnspecifiedHost(host):
+			return fmt.Errorf("%q is the unspecified address: the host must be localhost or a loopback IP unless DOCEDIT_ALLOW_UNSPECIFIED_ADDR is true", addr)
+		default:
+			return fmt.Errorf("%q is not a loopback address: the host must be localhost or a loopback IP", addr)
+		}
+		if n, _ := strconv.ParseUint(port, 10, 16); n == 0 {
+			return fmt.Errorf("%q has port 0: name the port to listen on", addr)
+		}
+		return nil
 	}
-	host, port, _ := net.SplitHostPort(addr)
-	if !isLoopbackHost(host) {
-		return fmt.Errorf("%q is not a loopback address: the host must be localhost or a loopback IP", addr)
-	}
-	if n, _ := strconv.ParseUint(port, 10, 16); n == 0 {
-		return fmt.Errorf("%q has port 0: name the port to listen on", addr)
-	}
-	return nil
 }
 
 // isLoopbackHost reports whether host is exactly localhost, or an IP literal
@@ -285,13 +223,21 @@ func isLoopbackHost(host string) bool {
 	return err == nil && ip.Zone() == "" && ip.IsLoopback()
 }
 
+// isUnspecifiedHost reports whether host is an IP literal without a zone
+// that is the unspecified address, 0.0.0.0 or ::.
+func isUnspecifiedHost(host string) bool {
+	ip, err := netip.ParseAddr(host)
+	return err == nil && ip.Zone() == "" && ip.IsUnspecified()
+}
+
 // certHosts is the certificate's names for a listen host that passed
 // checkAddr: localhost and 127.0.0.1, plus the host when it is another
-// loopback IP.
+// loopback IP. The unspecified address is never a name: the link uses
+// 127.0.0.1 instead.
 func certHosts(host string) []string {
 	hosts := []string{"localhost", "127.0.0.1"}
 	ip, err := netip.ParseAddr(host)
-	if err != nil {
+	if err != nil || ip.IsUnspecified() {
 		return hosts
 	}
 	if s := ip.String(); s != "127.0.0.1" {

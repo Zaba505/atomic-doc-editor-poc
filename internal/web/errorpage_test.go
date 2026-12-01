@@ -111,19 +111,15 @@ func TestErrorPage(t *testing.T) {
 	t.Run("advice by kind", func(t *testing.T) {
 		t.Parallel()
 		cases := map[repo.Kind]string{
-			repo.CLIMissing:      "atomic not found on PATH; install atomic 0.22.x or set DOCEDIT_ATOMIC",
-			repo.Timeout:         "atomic took longer than its time limit; try again",
-			repo.Locked:          "this is likely an editor bug; see the server log",
-			repo.IdentityMissing: "atomic has no identity to sign with. The sidecar&#39;s identity must be registered with atomic.storage; ATOMICD_IDENTITY picks which identity the sidecar uses.",
+			repo.Unavailable: "the sidecar isn&#39;t answering; check that atomicd is running and that DOCEDIT_ATOMICD_SOCKET names its socket",
+			repo.Timeout:     "atomic took longer than its time limit; try again",
+			repo.Locked:      "this is likely an editor bug; see the server log",
 		}
 		for kind, want := range cases {
 			w := errorPage(t, &repo.Error{Op: "status", Kind: kind}, false)
 			require.Equal(t, http.StatusInternalServerError, w.Code, kind.String())
 			require.Contains(t, w.Body.String(), want, kind.String())
 		}
-		w := errorPage(t, &repo.Error{Op: "record", Kind: repo.IdentityMissing}, false)
-		require.NotContains(t, w.Body.String(), "atomic identity", "no advice to run atomic's identity commands")
-		require.NotContains(t, w.Body.String(), "editor bug")
 	})
 
 	t.Run("a plain error's text never appears", func(t *testing.T) {

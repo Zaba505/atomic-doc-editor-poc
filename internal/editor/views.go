@@ -77,8 +77,8 @@ func viewExistsMessage(name string) string { return "a view named " + name + " a
 // listing each with its advice (D4). To == From is a no-op that reads no
 // Status. It never asks atomic to force or stash (D4).
 //
-// Its reads run under ctx with CLITimeout. The switch itself runs under the
-// service's lifetime with CLITimeout, so that closing the tab never stops
+// Its reads run under ctx with RPCTimeout. The switch itself runs under the
+// service's lifetime with RPCTimeout, so that closing the tab never stops
 // atomic halfway (D13).
 func (s *Service) SwitchView(ctx context.Context, req SwitchRequest) (Switched, error) {
 	release, err := s.acquire(ctx, "view switch")
@@ -121,8 +121,8 @@ func (s *Service) SwitchView(ctx context.Context, req SwitchRequest) (Switched, 
 // NotSwitched instead. The view is always created and switched to in two
 // calls, never one (D5).
 //
-// Its reads run under ctx with CLITimeout. The create and the switch run
-// under the service's lifetime with CLITimeout (D13).
+// Its reads run under ctx with RPCTimeout. The create and the switch run
+// under the service's lifetime with RPCTimeout (D13).
 func (s *Service) CreateView(ctx context.Context, req CreateViewRequest) (CreatedView, error) {
 	if err := repo.ValidNewViewName(req.Name); err != nil {
 		return CreatedView{}, &Refusal{Reason: InvalidViewName, Message: err.Error()}
@@ -243,17 +243,17 @@ func (s *Service) blockers(st repo.Status) ([]Blocker, error) {
 }
 
 // switchView runs Repo.SwitchView under context.WithTimeout(Lifetime,
-// CLITimeout).
+// RPCTimeout).
 func (s *Service) switchView(name string) error {
-	ctx, cancel := context.WithTimeout(s.cfg.Lifetime, s.cfg.CLITimeout)
+	ctx, cancel := context.WithTimeout(s.cfg.Lifetime, s.cfg.RPCTimeout)
 	defer cancel()
 	return s.cfg.Repo.SwitchView(ctx, name)
 }
 
 // createView runs Repo.CreateView under context.WithTimeout(Lifetime,
-// CLITimeout).
+// RPCTimeout).
 func (s *Service) createView(name, from string) error {
-	ctx, cancel := context.WithTimeout(s.cfg.Lifetime, s.cfg.CLITimeout)
+	ctx, cancel := context.WithTimeout(s.cfg.Lifetime, s.cfg.RPCTimeout)
 	defer cancel()
 	return s.cfg.Repo.CreateView(ctx, name, from)
 }

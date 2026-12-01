@@ -2,17 +2,26 @@ package app
 
 import (
 	"context"
+	"errors"
 	"math/rand/v2"
+	"net"
+	"path/filepath"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
 	"github.com/z5labs/bedrock/host/hosttest"
-
-	"github.com/Zaba505/atomic-doc-editor-poc/internal/atomiccli"
 )
 
 var _ Files = (*hosttest.Filesystem)(nil)
+
+// noSockets is a Sockets whose every dial fails.
+type noSockets struct{}
+
+func (noSockets) DialUnix(context.Context, string) (net.Conn, error) {
+	return nil, errors.New("no sockets in this test")
+}
 
 func testHost(t *testing.T) Host {
 	t.Helper()
@@ -22,11 +31,9 @@ func testHost(t *testing.T) Host {
 		IPNetwork: h,
 		Files:     h.Filesystem(),
 		Roots:     OSRoots{},
-		Programs: atomiccli.RunnerFunc(func(context.Context, atomiccli.Cmd) (atomiccli.Result, error) {
-			return atomiccli.Result{}, nil
-		}),
-		Random: rand.NewChaCha8([32]byte{1}),
-		Now:    func() time.Time { return fixed },
+		Sockets:   noSockets{},
+		Random:    rand.NewChaCha8([32]byte{1}),
+		Now:       func() time.Time { return fixed },
 	}
 }
 
@@ -45,7 +52,7 @@ func TestHostCheck(t *testing.T) {
 		{"IPNetwork", func(h *Host) { h.IPNetwork = nil }},
 		{"Files", func(h *Host) { h.Files = nil }},
 		{"Roots", func(h *Host) { h.Roots = nil }},
-		{"Programs", func(h *Host) { h.Programs = nil }},
+		{"Sockets", func(h *Host) { h.Sockets = nil }},
 		{"Random", func(h *Host) { h.Random = nil }},
 		{"Now", func(h *Host) { h.Now = nil }},
 	} {
@@ -62,7 +69,7 @@ func TestHostCheck(t *testing.T) {
 	t.Run("names every missing field at once", func(t *testing.T) {
 		t.Parallel()
 		err := Host{}.check()
-		require.EqualError(t, err, "app: host is missing IPNetwork, Files, Roots, Programs, Random, Now")
+		require.EqualError(t, err, "app: host is missing IPNetwork, Files, Roots, Sockets, Random, Now")
 	})
 
 	t.Run("fills in nothing", func(t *testing.T) {
@@ -77,7 +84,22 @@ func TestAcquire(t *testing.T) {
 	t.Parallel()
 	h, err := Acquire()
 	require.NoError(t, err)
-	require.Equal(t, atomiccli.OSRunner{WaitDelay: 10 * time.Second, MaxOutput: 16 << 20}, h.Programs)
+	require.Equal(t, OSSockets{}, h.Sockets)
+}
+
+// TestOSSocketsDialUnix dials a socket that doesn't exist, in the test's
+// own directory: the dial is of a Unix socket at exactly that path, and
+// its failure comes back.
+func TestOSSocketsDialUnix(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "atomicd.sock")
+	conn, err := OSSockets{}.DialUnix(t.Context(), path)
+	require.Nil(t, conn)
+	var opErr *net.OpError
+	require.ErrorAs(t, err, &opErr)
+	require.Equal(t, "unix", opErr.Net)
+	require.Equal(t, path, opErr.Addr.String())
+	require.ErrorIs(t, err, syscall.ENOENT)
 }
 
 func TestOSRootsOpenRoot(t *testing.T) {

@@ -53,9 +53,7 @@ func TestRepo_Push(t *testing.T) {
 		Report:        &atomicpb.PushReport{RemoteName: "origin", Views: viewReports(false), TotalStored: 3, ViewsDeclared: 1},
 	}))
 
-	req := pushOrigin()
-	req.Identity = "someone else"
-	got, err := r.Push(t.Context(), req)
+	got, err := r.Push(t.Context(), pushOrigin())
 	require.NoError(t, err)
 	require.Equal(t, repo.PushResult{UpToDate: false, Summary: "Push complete: 3 changes stored, 1 views declared"}, got)
 
@@ -79,7 +77,7 @@ func TestRepo_Push(t *testing.T) {
 	require.Nil(t, sent.RemoteUrl, "remote_url is never sent")
 	require.False(t, sent.Insecure, "insecure is never sent")
 	require.False(t, sent.All, "all is never sent")
-	require.Nil(t, sent.Identity, "identity is never sent, whatever the request names")
+	require.Nil(t, sent.Identity, "identity is never sent")
 	require.False(t, sent.DryRun)
 	require.False(t, sent.Force)
 	require.Empty(t, sent.Views)

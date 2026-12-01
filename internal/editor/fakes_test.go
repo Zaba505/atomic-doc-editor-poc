@@ -160,7 +160,7 @@ func (r *fakeRepo) Record(ctx context.Context, req repo.RecordRequest) (repo.Cha
 	r.flight.enter()
 	defer r.flight.exit()
 	r.mu.Lock()
-	r.records = append(r.records, repo.RecordRequest{Identity: req.Identity, Message: req.Message, Paths: slices.Clone(req.Paths), Expected: req.Expected})
+	r.records = append(r.records, repo.RecordRequest{Message: req.Message, Paths: slices.Clone(req.Paths), Expected: req.Expected})
 	hook := r.onRecord
 	r.mu.Unlock()
 	var (

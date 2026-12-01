@@ -189,17 +189,6 @@ func TestVerify_success(t *testing.T) {
 	require.Empty(t, out.Warnings)
 }
 
-func TestVerify_ignoresViewAndRequestTimeout(t *testing.T) {
-	t.Parallel()
-	s := newFakeSidecar(t)
-	w := verifyWant(t)
-	w.View = "elsewhere"
-	w.RequestTimeout = time.Nanosecond
-	out, err := bootstrap.Verify(t.Context(), s, w)
-	require.NoError(t, err)
-	require.Equal(t, "main", out.View)
-}
-
 func TestVerify_deadline(t *testing.T) {
 	t.Parallel()
 

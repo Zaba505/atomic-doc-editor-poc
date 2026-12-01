@@ -16,8 +16,7 @@ import (
 //
 // The sidecar resolves the remote's URL and the push credentials itself, and
 // refuses them from a caller (SD6). So auth_headers, remote_url, insecure,
-// all and identity are never set, and req.Identity is ignored: the sidecar
-// owns the identity (SD4).
+// all and identity are never set: the sidecar owns the identity (SD4).
 //
 // It sets no deadline of its own. The caller's context carries the push's
 // deadline, DOCEDIT_PUSH_TIMEOUT (§4.2), and a push still running when it
@@ -46,8 +45,8 @@ func (r *Repo) Push(ctx context.Context, req repo.PushRequest) (repo.PushResult,
 	if err != nil {
 		return repo.PushResult{}, &repo.Error{Op: opPush, Kind: repo.Internal, Message: "the editor could not make a request ID", Err: err}
 	}
-	// req.Identity is deliberately not sent: the sidecar signs with its own
-	// identity and resolves the credentials itself (SD4, SD6).
+	// No identity is sent: the sidecar signs with its own identity and
+	// resolves the credentials itself (SD4, SD6).
 	res, err := r.client.sync.PushChanges(ctx, &atomicpb.PushChangesRequest{
 		Repository:  r.repository(),
 		Meta:        &atomicpb.RequestMeta{RequestId: id},
