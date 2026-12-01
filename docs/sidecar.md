@@ -534,6 +534,11 @@ atomic.storage with the read-only mount; if the CLI must write, the fix is a rea
 - With rootless Podman, container UIDs are remapped. `compose.podman.yaml` adds
   `userns_mode: keep-id` to each service. UNVERIFIED; SC15 checks it on a Podman host, if the owner
   has one.
+- On a host that enforces SELinux, a container can't read a bind mount that keeps its host labels:
+  the working copy and `/atomic-config` both fail with "Permission denied" (seen with rootless
+  Podman 5.8 on Fedora 44). `compose.podman.yaml` therefore also sets `security_opt: [label=disable]`
+  on each service. Relabelling the mounts with `z` would work too, but it would permanently relabel
+  the host's `~/.atomic` and the whole working copy on every start.
 
 ### 5.4 Ports and the loopback rule
 
