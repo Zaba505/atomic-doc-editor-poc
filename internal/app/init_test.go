@@ -376,6 +376,12 @@ func TestInitVerifyConfigErrors(t *testing.T) {
 		{"origin isn't a project URL", func(_ *humustest.Host, f *fakeSidecar) {
 			f.origin = "https://example.com/elsewhere"
 		}, "DOCEDIT_PROJECT_URL"},
+		{"no remote named origin", func(_ *humustest.Host, f *fakeSidecar) {
+			f.remotes = []*atomicpb.RemoteInfo{{Name: "upstream", Url: serviceRemote, Default: true}}
+		}, "DOCEDIT_PROJECT_URL"},
+		{"no remotes at all", func(_ *humustest.Host, f *fakeSidecar) {
+			f.remotes = []*atomicpb.RemoteInfo{}
+		}, "DOCEDIT_PROJECT_URL"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

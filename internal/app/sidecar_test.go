@@ -84,6 +84,9 @@ type fakeSidecar struct {
 	resolveRoot string
 	// origin is origin's URL; serviceRemote when "".
 	origin string
+	// remotes, when not nil, replaces the one remote, origin, that
+	// ListRemotes answers.
+	remotes []*atomicpb.RemoteInfo
 
 	mu       sync.Mutex
 	recorded []byte // README.md's bytes as last recorded
@@ -243,6 +246,9 @@ type fakeSync struct {
 }
 
 func (s fakeSync) ListRemotes(context.Context, *atomicpb.ListRemotesRequest) (*atomicpb.ListRemotesResponse, error) {
+	if s.f.remotes != nil {
+		return &atomicpb.ListRemotesResponse{Remotes: s.f.remotes}, nil
+	}
 	url := s.f.origin
 	if url == "" {
 		url = serviceRemote
