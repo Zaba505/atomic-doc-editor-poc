@@ -139,6 +139,8 @@ func TestRepo_Record_refuses(t *testing.T) {
 		{"a padded fence", repo.RecordRequest{Message: "m", Paths: []string{"a.md"}, Expected: "MFRGG==="}},
 		{"a fence of impossible length", repo.RecordRequest{Message: "m", Paths: []string{"a.md"}, Expected: "A"}},
 		{"a fence with stray trailing bits", repo.RecordRequest{Message: "m", Paths: []string{"a.md"}, Expected: "MFRGH"}},
+		{"a fence that decodes to 3 bytes", repo.RecordRequest{Message: "m", Paths: []string{"a.md"}, Expected: "MFRGG"}},
+		{"a fence that decodes to 33 bytes", repo.RecordRequest{Message: "m", Paths: []string{"a.md"}, Expected: stateEncodingOf([]byte(merkleValue + "x"))}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -230,6 +232,23 @@ func TestRepo_Record_result(t *testing.T) {
 		require.Equal(t, "the sidecar recorded an unsigned change", re.Message)
 		require.Zero(t, got)
 	})
+
+	for name, hash := range map[string]*atomicpb.Hash{
+		"no hash":        nil,
+		"an empty hash":  {},
+		"a 31-byte hash": {Value: []byte(changeHash[1:])},
+	} {
+		t.Run("a change with "+name+" is Internal", func(t *testing.T) {
+			t.Parallel()
+			ch := signedChange()
+			ch.Hash = hash
+			_, r := openRepo(t, recording(&atomicpb.RecordResponse{Change: ch}))
+			got, err := r.Record(t.Context(), repo.RecordRequest{Message: "m", Paths: []string{"a.md"}})
+			re := requireRepoError(t, err, "record", repo.Internal)
+			require.Equal(t, "the sidecar recorded a change without a 32-byte hash", re.Message)
+			require.Zero(t, got)
+		})
+	}
 
 	t.Run("no change is Internal", func(t *testing.T) {
 		t.Parallel()
@@ -383,8 +402,14 @@ func TestRepo_writeTimeouts(t *testing.T) {
 			errs := make(chan error, 1)
 			go func() { errs <- run(ctx, r) }()
 
-			// The server has the call, and is blocking on it.
-			<-s.calls
+			// The server has the call, and is blocking on it. An operation
+			// that returns before reaching the server fails the test
+			// rather than hanging it.
+			select {
+			case <-s.calls:
+			case err := <-errs:
+				require.FailNow(t, "the operation returned before the server had the call", "%v", err)
+			}
 			ctx.expire()
 
 			requireRepoError(t, <-errs, op, repo.Timeout)

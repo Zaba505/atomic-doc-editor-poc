@@ -24,8 +24,9 @@ import (
 //
 // It refuses, sending nothing, with [repo.InvalidArgument]: an empty Paths,
 // which the contract reads as "snapshot every tracked file", and an Expected
-// that does not decode. A record the sidecar reports as unsigned is
-// [repo.Internal], although the call succeeded: the change exists.
+// that is not the base32 of a 32-byte hash. A record the sidecar reports as
+// unsigned, or whose change has no 32-byte hash, is [repo.Internal], although
+// the call succeeded: the change exists.
 func (r *Repo) Record(ctx context.Context, req repo.RecordRequest) (repo.Change, error) {
 	if len(req.Paths) == 0 {
 		return repo.Change{}, invalidArgument(opRecord, "there are no paths to record")
@@ -39,9 +40,12 @@ func (r *Repo) Record(ctx context.Context, req repo.RecordRequest) (repo.Change,
 		// Go's decoder accepts some lengths no encoding produces, such as a
 		// single character, so a value is taken only when it round-trips.
 		root, err := stateEncoding.DecodeString(req.Expected)
-		if err != nil || stateEncoding.EncodeToString(root) != req.Expected {
-			return repo.Change{}, invalidArgument(opRecord, "the expected view state is not base32")
+		if err != nil || stateEncoding.EncodeToString(root) != req.Expected || len(root) != hashSize {
+			return repo.Change{}, invalidArgument(opRecord, "the expected view state is not a base32 hash of 32 bytes")
 		}
+		// BLAKE3 is the only algorithm the sidecar accepts in a fence:
+		// libatomic's hash_from_proto refuses any other but unspecified, and
+		// a view's merkle root is always a 32-byte BLAKE3 hash.
 		pb.Expected = &atomicpb.ExpectedState{Kind: &atomicpb.ExpectedState_MerkleRoot{
 			MerkleRoot: &atomicpb.Hash{Value: root, Algorithm: atomicpb.HashAlgorithm_HASH_ALGORITHM_BLAKE3},
 		}}
@@ -62,6 +66,8 @@ func (r *Repo) Record(ctx context.Context, req repo.RecordRequest) (repo.Change,
 		return repo.Change{}, internalError(opRecord, "the sidecar recorded no change")
 	case !ch.GetHasSignature():
 		return repo.Change{}, internalError(opRecord, "the sidecar recorded an unsigned change")
+	case len(ch.GetHash().GetValue()) != hashSize:
+		return repo.Change{}, internalError(opRecord, "the sidecar recorded a change without a 32-byte hash")
 	}
 	authors := make([]repo.Author, 0, len(ch.GetAuthors()))
 	for _, a := range ch.GetAuthors() {
@@ -101,6 +107,10 @@ func (r *Repo) SwitchView(ctx context.Context, name string) error {
 	}
 	return nil
 }
+
+// hashSize is the size of every hash the sidecar sends or accepts: a BLAKE3
+// hash, 32 bytes, which is 52 characters of base32.
+const hashSize = 32
 
 // requestID returns a UUIDv4 (RFC 9562 §5.4) read from the client's random
 // source, in its lower-case string form.
