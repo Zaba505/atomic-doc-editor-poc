@@ -3,9 +3,14 @@
 // directory, or checks that the directory is already a clone of exactly that
 // project.
 //
+// [Verify] is the sidecar's version of that check (sidecar design §4.5): it
+// never clones, and asks the sidecar instead of the filesystem. It replaces
+// [EnsureWorkingCopy] once the editor runs on the sidecar.
+//
 // Everything outside the process comes in as an argument: the filesystem as
-// an [FS] and atomic as an [Atomic]. The only os function the package calls
-// is [os.SameFile], which compares two FileInfos the [FS] returned.
+// an [FS], atomic as an [Atomic], and the sidecar as a [Sidecar]. The only os
+// function the package calls is [os.SameFile], which compares two FileInfos
+// the [FS] returned.
 package bootstrap
 
 import (
@@ -54,18 +59,19 @@ type Atomic interface {
 	Open(dir string) (Repo, error)
 }
 
-// Want is the working copy the settings ask for.
+// Want is the working copy the settings ask for. [Verify] reads only Project
+// and Dir.
 type Want struct {
 	Project        repo.ProjectURL // DOCEDIT_PROJECT_URL
 	Dir, View      string          // DOCEDIT_WORKDIR, absolute and clean; DOCEDIT_VIEW
 	RequestTimeout time.Duration   // passed to the clone
 }
 
-// Outcome is what [EnsureWorkingCopy] found or did.
+// Outcome is what [EnsureWorkingCopy] or [Verify] found or did.
 type Outcome struct {
-	Cloned   bool
+	Cloned   bool // always false from Verify
 	View     string
-	Views    repo.ViewList // when Cloned: the views right after the clone (the push baselines, D20)
+	Views    repo.ViewList // from EnsureWorkingCopy, when Cloned: the views right after the clone (the push baselines, D20); from Verify, always the local views
 	Warnings []string
 }
 
