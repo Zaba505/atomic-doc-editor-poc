@@ -2,10 +2,10 @@
 //! repository (docs/sidecar.md, section 3).
 //!
 //! libatomic owns the contract and every handler but carries no transport.
-//! This crate is that transport: it validates its settings, registers the one
-//! repository it serves, binds the socket and serves the generated tonic
-//! servers behind a logging layer, a layer of caller and contract checks, and
-//! a panic layer.
+//! This crate is that transport: it validates its settings, binds the socket,
+//! loads the one identity it signs records with, registers the one repository
+//! it serves, and serves the generated tonic servers behind a logging layer, a
+//! layer of caller and contract checks, and a panic layer.
 //!
 //! Everything the binary takes from the process (its arguments, its
 //! environment, its shutdown signal) comes into this library as an argument,
@@ -17,7 +17,9 @@ pub mod check;
 pub mod config;
 pub mod daemon;
 pub mod health;
+pub mod identity;
 pub mod log;
+pub mod mutation;
 pub mod panic;
 pub mod query;
 pub mod repository;

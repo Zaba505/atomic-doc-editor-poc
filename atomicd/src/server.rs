@@ -1,8 +1,9 @@
 //! Binding the socket and serving it (docs/sidecar.md §3.3 and §3.7).
 //!
-//! [`bind`] checks the repository, registers it, clears a stale socket, binds
-//! and sets the socket's mode, in that order, so that a refused start never
-//! leaves a socket file behind. [`Sidecar::serve`] serves until the shutdown
+//! [`bind`] checks the repository, clears a stale socket, binds and sets the
+//! socket's mode, loads the identity and registers the repository, in that
+//! order (§3.7). A refused start never leaves a socket file behind: a refusal
+//! after the bind removes the socket it bound. [`Sidecar::serve`] serves until the shutdown
 //! future completes, lets in-flight calls finish, and removes the socket.
 
 use std::fmt;
@@ -13,7 +14,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use atomic_repository::Repository;
-use libatomic::daemon::services::MutationImpl;
 use libatomic::daemon::state::DaemonState;
 use libatomic::proto::daemon_service_server::DaemonServiceServer;
 use libatomic::proto::repository_mutation_service_server::RepositoryMutationServiceServer;
@@ -27,7 +27,9 @@ use tower::ServiceBuilder;
 use crate::check::CheckLayer;
 use crate::config::{ServeSettings, REPOSITORY_VAR, SOCKET_VAR};
 use crate::daemon::HostDaemon;
+use crate::identity::{IdentityLoadError, SidecarIdentity};
 use crate::log::LogLayer;
+use crate::mutation::HostMutation;
 use crate::panic::CatchPanicLayer;
 use crate::query::HostQuery;
 use crate::sync::HostSync;
@@ -52,6 +54,8 @@ pub enum StartError {
     SocketNotASocket,
     /// The socket could not be cleared, bound or given its mode.
     Socket(io::Error),
+    /// The identity to sign records with could not be loaded (SD4).
+    Identity(IdentityLoadError),
 }
 
 impl fmt::Display for StartError {
@@ -75,6 +79,7 @@ impl fmt::Display for StartError {
                 "{socket} names an existing file that is not a socket; atomicd leaves it alone"
             ),
             StartError::Socket(error) => write!(f, "{socket} could not be bound: {error}"),
+            StartError::Identity(error) => write!(f, "{error}"),
         }
     }
 }
@@ -88,6 +93,7 @@ pub struct Sidecar {
     socket: OwnSocket,
     state: Arc<DaemonState>,
     root: PathBuf,
+    identity: Arc<SidecarIdentity>,
 }
 
 /// The socket file a sidecar bound, told apart from any later file at the
@@ -120,26 +126,42 @@ impl OwnSocket {
     }
 }
 
-/// Checks `settings.repository`, registers it, and binds `settings.socket`.
+/// Checks `settings.repository`, binds `settings.socket`, loads
+/// `settings.identity` and registers the repository, in the order of
+/// docs/sidecar.md §3.7.
 ///
-/// Call it inside a Tokio runtime. Every refusal comes before anything is
-/// done to the socket path, except the refusal of a socket path that names a
-/// file that is not a socket, which leaves that file alone.
+/// Call it inside a Tokio runtime. A refused repository or socket path is
+/// refused before anything is done to the socket path, and a socket path that
+/// names a file that is not a socket leaves that file alone. An identity that
+/// cannot be loaded is refused after the bind, and the socket bound is
+/// removed. The identity store is only read, never written.
 pub fn bind(settings: &ServeSettings) -> Result<Sidecar, StartError> {
     let root = repository_root(&settings.repository)?;
+
+    clear_stale_socket(&settings.socket)?;
+    let (listener, socket) = bind_socket(&settings.socket).map_err(StartError::Socket)?;
+
+    let identity = match SidecarIdentity::load(settings.identity.as_deref()) {
+        Ok(identity) => Arc::new(identity),
+        Err(error) => {
+            drop(listener);
+            if let Err(error) = socket.remove() {
+                tracing::warn!(%error, "the socket file could not be removed");
+            }
+            return Err(StartError::Identity(error));
+        }
+    };
 
     // Register before the socket accepts a call (SD3).
     let state = Arc::new(DaemonState::new());
     state.register(root.clone());
-
-    clear_stale_socket(&settings.socket)?;
-    let (listener, socket) = bind_socket(&settings.socket).map_err(StartError::Socket)?;
 
     Ok(Sidecar {
         listener,
         socket,
         state,
         root,
+        identity,
     })
 }
 
@@ -263,6 +285,7 @@ impl Sidecar {
             socket,
             state,
             root,
+            identity,
         } = self;
 
         let daemon = DaemonServiceServer::new(HostDaemon::new(state.clone(), root))
@@ -271,11 +294,10 @@ impl Sidecar {
         let query = RepositoryQueryServiceServer::new(HostQuery::new(state.clone()))
             .max_decoding_message_size(MAX_MESSAGE_BYTES)
             .max_encoding_message_size(MAX_MESSAGE_BYTES);
-        let mutation = RepositoryMutationServiceServer::new(MutationImpl {
-            state: state.clone(),
-        })
-        .max_decoding_message_size(MAX_MESSAGE_BYTES)
-        .max_encoding_message_size(MAX_MESSAGE_BYTES);
+        let mutation =
+            RepositoryMutationServiceServer::new(HostMutation::new(state.clone(), identity))
+                .max_decoding_message_size(MAX_MESSAGE_BYTES)
+                .max_encoding_message_size(MAX_MESSAGE_BYTES);
         let view = ViewServiceServer::new(HostView::new(state.clone()))
             .max_decoding_message_size(MAX_MESSAGE_BYTES)
             .max_encoding_message_size(MAX_MESSAGE_BYTES);

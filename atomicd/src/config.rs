@@ -14,6 +14,8 @@ use clap::{Parser, Subcommand};
 pub const SOCKET_VAR: &str = "ATOMICD_SOCKET";
 /// The variable that stands in for `--repository`.
 pub const REPOSITORY_VAR: &str = "ATOMICD_REPOSITORY";
+/// The variable that stands in for `--identity`.
+pub const IDENTITY_VAR: &str = "ATOMICD_IDENTITY";
 /// Atomic's configuration directory. libatomic reads it itself; atomicd only
 /// refuses to start without it, so it never falls back to `$HOME/.atomic`.
 pub const CONFIG_DIR_VAR: &str = "ATOMIC_CONFIG_DIR";
@@ -35,6 +37,10 @@ pub struct ServeSettings {
     /// The root of the working copy served. Checked when the sidecar binds,
     /// not here, because checking it reads the filesystem.
     pub repository: PathBuf,
+    /// The name of the identity every record is signed with, or `None` for
+    /// the store's default identity (docs/sidecar.md SD4). Loaded when the
+    /// sidecar binds, not here, because loading it reads the store.
+    pub identity: Option<String>,
 }
 
 /// The settings of `atomicd healthcheck`.
@@ -107,6 +113,11 @@ enum CliCommand {
         /// ATOMICD_REPOSITORY.
         #[arg(long, value_name = "DIR")]
         repository: Option<PathBuf>,
+        /// The name of the identity that signs every record, from the store
+        /// under ATOMIC_CONFIG_DIR. Stands in for ATOMICD_IDENTITY. Without
+        /// either, the store's default identity signs.
+        #[arg(long, value_name = "NAME")]
+        identity: Option<String>,
     },
     /// Exit 0 only if the sidecar on the socket reports SERVING within 2 s.
     Healthcheck {
@@ -126,16 +137,27 @@ where
 {
     let cli = Cli::try_parse_from(args).map_err(ConfigError::Usage)?;
     match cli.command {
-        CliCommand::Serve { socket, repository } => {
+        CliCommand::Serve {
+            socket,
+            repository,
+            identity,
+        } => {
             let socket = setting(socket, env, "--socket", SOCKET_VAR)?;
             let repository = setting(repository, env, "--repository", REPOSITORY_VAR)?;
+            let identity = identity.filter(|name| !name.is_empty()).or_else(|| {
+                lookup(env, IDENTITY_VAR).map(|name| name.to_string_lossy().into_owned())
+            });
             if lookup(env, CONFIG_DIR_VAR).is_none() {
                 return Err(ConfigError::ConfigDirUnset);
             }
             if !repository.is_absolute() {
                 return Err(ConfigError::RepositoryRelative);
             }
-            Ok(Command::Serve(ServeSettings { socket, repository }))
+            Ok(Command::Serve(ServeSettings {
+                socket,
+                repository,
+                identity,
+            }))
         }
         CliCommand::Healthcheck { socket } => {
             let socket = setting(socket, env, "--socket", SOCKET_VAR)?;
@@ -191,6 +213,7 @@ mod tests {
             Command::Serve(ServeSettings {
                 socket: "/run/a.sock".into(),
                 repository: "/work/repo".into(),
+                identity: None,
             })
         );
     }
@@ -211,6 +234,7 @@ mod tests {
             Command::Serve(ServeSettings {
                 socket: "/run/b.sock".into(),
                 repository: "/work/other".into(),
+                identity: None,
             })
         );
     }
@@ -231,8 +255,43 @@ mod tests {
             Command::Serve(ServeSettings {
                 socket: "/run/flag.sock".into(),
                 repository: "/work/flag".into(),
+                identity: None,
             })
         );
+    }
+
+    fn identity_of(command: Command) -> Option<String> {
+        match command {
+            Command::Serve(settings) => settings.identity,
+            Command::Healthcheck(_) => panic!("not serve"),
+        }
+    }
+
+    #[test]
+    fn identity_comes_from_the_flag_or_the_variable() {
+        let args = ["--socket", "/run/a.sock", "--repository", "/work/repo"];
+
+        let mut with_flag = args.to_vec();
+        with_flag.extend_from_slice(&["--identity", "alice"]);
+        let command = serve(&with_flag, &[(CONFIG_DIR_VAR, "/c")]).unwrap();
+        assert_eq!(identity_of(command), Some("alice".to_owned()));
+
+        let command = serve(&args, &[(CONFIG_DIR_VAR, "/c"), (IDENTITY_VAR, "bob")]).unwrap();
+        assert_eq!(identity_of(command), Some("bob".to_owned()));
+
+        let command = serve(&with_flag, &[(CONFIG_DIR_VAR, "/c"), (IDENTITY_VAR, "bob")]).unwrap();
+        assert_eq!(identity_of(command), Some("alice".to_owned()));
+    }
+
+    #[test]
+    fn without_an_identity_the_default_is_used() {
+        let args = ["--socket", "/run/a.sock", "--repository", "/work/repo"];
+        let command = serve(&args, &[(CONFIG_DIR_VAR, "/c")]).unwrap();
+        assert_eq!(identity_of(command), None);
+
+        // An empty variable counts as unset, as for every other setting.
+        let command = serve(&args, &[(CONFIG_DIR_VAR, "/c"), (IDENTITY_VAR, "")]).unwrap();
+        assert_eq!(identity_of(command), None);
     }
 
     #[test]
