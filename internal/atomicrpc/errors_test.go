@@ -14,6 +14,10 @@ import (
 	"github.com/Zaba505/atomic-doc-editor-poc/internal/repo"
 )
 
+// unreadableRemote is the Message of a REMOTE error whose JSON does not
+// parse.
+const unreadableRemote = "the sidecar reported a remote failure the editor could not read"
+
 // remote is a REMOTE error as libatomic sends it: InvalidArgument, with the
 // failure's JSON after the prefix.
 func remote(stage, variant, message string) error {
@@ -36,12 +40,15 @@ func TestDecode(t *testing.T) {
 		{"dial failure", status.Error(codes.Unavailable, "connection error: desc = \"transport: Error while dialing: connection refused\""), repo.Unavailable, "", "connection error: desc = \"transport: Error while dialing: connection refused\""},
 		{"gRPC Unavailable", status.Error(codes.Unavailable, "the sidecar is shutting down"), repo.Unavailable, "", "the sidecar is shutting down"},
 		{"DeadlineExceeded", status.Error(codes.DeadlineExceeded, "context deadline exceeded"), repo.Timeout, "", "context deadline exceeded"},
-		{"context deadline", fmt.Errorf("call: %w", context.DeadlineExceeded), repo.Timeout, "", ""},
+		{"context deadline", fmt.Errorf("call: %w", context.DeadlineExceeded), repo.Timeout, "", "call: context deadline exceeded"},
 
 		// Repository.
 		{"REPOSITORY_NOT_FOUND", status.Error(codes.NotFound, "atomic:REPOSITORY_NOT_FOUND: no Atomic repository at /workspace/doc"), repo.NotRepository, "REPOSITORY_NOT_FOUND", "no Atomic repository at /workspace/doc"},
 		{"REPOSITORY lock", status.Error(codes.Internal, "atomic:REPOSITORY: Database already open. Cannot acquire lock."), repo.Locked, "REPOSITORY", "Database already open. Cannot acquire lock."},
+		{"REPOSITORY locked", status.Error(codes.Internal, "atomic:REPOSITORY: the repository is locked by another process"), repo.Locked, "REPOSITORY", "the repository is locked by another process"},
 		{"REPOSITORY other", status.Error(codes.Internal, "atomic:REPOSITORY: corrupt pristine"), repo.Internal, "REPOSITORY", "corrupt pristine"},
+		{"REPOSITORY block is not a lock", status.Error(codes.Internal, "atomic:REPOSITORY: corrupt block in pristine"), repo.Internal, "REPOSITORY", "corrupt block in pristine"},
+		{"REPOSITORY clock is not a lock", status.Error(codes.Internal, "atomic:REPOSITORY: clock skew; unlocking failed"), repo.Internal, "REPOSITORY", "clock skew; unlocking failed"},
 
 		// Record.
 		{"CHANGE_REJECTED nothing to record", status.Error(codes.FailedPrecondition, "atomic:CHANGE_REJECTED: Nothing to record"), repo.NothingToRecord, "CHANGE_REJECTED", "Nothing to record"},
@@ -69,8 +76,12 @@ func TestDecode(t *testing.T) {
 		{"REMOTE not found", remote("advertise", "remote_error", "Remote returned 'not found' for the project."), repo.RemoteNotFound, "REMOTE", "Remote returned 'not found' for the project."},
 		{"REMOTE other remote_error", remote("send", "remote_error", "Change too large for server"), repo.RemoteRejected, "REMOTE", "Change too large for server"},
 		{"REMOTE other variant", remote("send", "missing_dependency", "3 dependencies"), repo.RemoteRejected, "REMOTE", "3 dependencies"},
-		{"REMOTE JSON that does not parse", status.Error(codes.InvalidArgument, "atomic:REMOTE: {not json"), repo.RemoteRejected, "REMOTE", "{not json"},
-		{"REMOTE without JSON", status.Error(codes.InvalidArgument, "atomic:REMOTE: plain text"), repo.RemoteRejected, "REMOTE", "plain text"},
+		{"REMOTE JSON that does not parse", status.Error(codes.InvalidArgument, "atomic:REMOTE: {not json"), repo.RemoteRejected, "REMOTE", unreadableRemote},
+		{"REMOTE without JSON", status.Error(codes.InvalidArgument, "atomic:REMOTE: plain text"), repo.RemoteRejected, "REMOTE", unreadableRemote},
+		{"REMOTE truncated JSON with a url", status.Error(codes.InvalidArgument, `atomic:REMOTE: {"stage":"send","url":"https://u:secret@h/x"`), repo.RemoteRejected, "REMOTE", unreadableRemote},
+		{"REMOTE mistyped JSON with a url", status.Error(codes.InvalidArgument, `atomic:REMOTE: {"stage":1,"url":"https://u:secret@h/x"}`), repo.RemoteRejected, "REMOTE", unreadableRemote},
+		{"REMOTE under Unavailable", status.Error(codes.Unavailable, `atomic:REMOTE: {"stage":"send","variant":"remote_error","url":"https://u:secret@h/x","message":"gone"}`), repo.Unavailable, "REMOTE", "gone"},
+		{"REMOTE under Unauthenticated", status.Error(codes.Unauthenticated, `atomic:REMOTE: {"stage":"send","variant":"x","url":"https://u:secret@h/x","message":"denied"}`), repo.Auth, "REMOTE", "denied"},
 		{"NOT_FOUND remote origin", status.Error(codes.NotFound, "atomic:NOT_FOUND: remote 'origin' not found"), repo.RemoteNotConfigured, "NOT_FOUND", "remote 'origin' not found"},
 		{"NOT_FOUND other", status.Error(codes.NotFound, "atomic:NOT_FOUND: session not found"), repo.Internal, "NOT_FOUND", "session not found"},
 		{"gRPC Unauthenticated", status.Error(codes.Unauthenticated, "authentication failed for origin"), repo.Auth, "", "authentication failed for origin"},
@@ -84,7 +95,7 @@ func TestDecode(t *testing.T) {
 		{"panic caught by the sidecar", status.Error(codes.Internal, "atomicd: the handler panicked"), repo.Internal, "", "atomicd: the handler panicked"},
 		{"Unimplemented", status.Error(codes.Unimplemented, "unknown method"), repo.Internal, "", "unknown method"},
 		{"Canceled", status.Error(codes.Canceled, "context canceled"), repo.Internal, "", "context canceled"},
-		{"not a status", errors.New("boom"), repo.Internal, "", ""},
+		{"not a status", errors.New("boom"), repo.Internal, "", "boom"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -98,7 +109,15 @@ func TestDecode(t *testing.T) {
 			require.Empty(t, got.Stages)
 			require.Empty(t, got.Hint)
 			require.Zero(t, got.Exit)
-			require.Same(t, tt.err, got.Err)
+			if tt.code == "REMOTE" {
+				// Nothing of the raw text survives, the cause included.
+				require.Equal(t, status.Code(tt.err), status.Code(got.Err))
+				require.Equal(t, "atomic:REMOTE: "+tt.message, status.Convert(got.Err).Message())
+				require.NotContains(t, fmt.Sprintf("%v %+v", got, got.Err), "secret")
+				require.NotContains(t, fmt.Sprint(errors.Unwrap(got)), "secret")
+			} else {
+				require.Same(t, tt.err, got.Err)
+			}
 			require.NotContains(t, got.Message, "secret", "the REMOTE JSON's url is dropped")
 		})
 	}

@@ -21,6 +21,16 @@ var codedMessage = regexp.MustCompile(`(?s)\Aatomic:([A-Z_]+):[ ]?(.*)\z`)
 // is not configured.
 var remoteNotConfigured = regexp.MustCompile(`\A[Rr]emote '[^']*' not found\z`)
 
+// lockText is a REPOSITORY error's text when the database is locked: redb
+// reports "Database already open. Cannot acquire lock.". The text is
+// UNVERIFIED against the sidecar (§4.4), so "lock" is matched as a word, and
+// "block" or "clock" do not count.
+var lockText = regexp.MustCompile(`(?i)\block(ed|s)?\b|already open`)
+
+// unreadableRemote is the Message of a REMOTE error whose JSON does not parse.
+// The text itself is never kept: it can hold the remote's URL.
+const unreadableRemote = "the sidecar reported a remote failure the editor could not read"
+
 // remoteFailure is the JSON a REMOTE error carries after its prefix. Its url
 // is never read: it is the remote's URL, which can hold credentials.
 type remoteFailure struct {
@@ -30,24 +40,28 @@ type remoteFailure struct {
 }
 
 // decode turns a failed call's error into a classified [*repo.Error] with
-// the given op, following the table of sidecar design §4.4. Err is err
-// itself. It never panics and logs nothing.
+// the given op, following the table of sidecar design §4.4. It never panics
+// and logs nothing.
 //
 // The error's Message is the text after the "atomic:<CODE>:" prefix, or the
-// whole status message when it has no prefix. For REMOTE it is the message
-// field of the JSON; the JSON's url is dropped.
+// whole status message when it has no prefix, or err's text when err is not
+// a gRPC status. Err is err itself, except for REMOTE.
+//
+// A REMOTE error's JSON holds the remote's URL, which can hold credentials,
+// so nothing of the raw text is kept: Message is the JSON's message field,
+// or a fixed text when the JSON does not parse, and Err is a status with the
+// same code whose message is rebuilt from that Message.
 func decode(op string, err error) *repo.Error {
 	e := &repo.Error{Op: op, Kind: repo.Internal, Err: err}
 	if err == nil {
 		return e
 	}
-	if errors.Is(err, context.DeadlineExceeded) {
-		e.Kind = repo.Timeout
-		return e
-	}
-
 	st, ok := status.FromError(err)
 	if !ok {
+		e.Message = err.Error()
+		if errors.Is(err, context.DeadlineExceeded) {
+			e.Kind = repo.Timeout
+		}
 		return e
 	}
 	e.Message = st.Message()
@@ -55,31 +69,37 @@ func decode(op string, err error) *repo.Error {
 		e.Code, e.Message = m[1], m[2]
 	}
 
-	switch st.Code() {
-	case codes.Unavailable:
-		e.Kind = repo.Unavailable
-		return e
-	case codes.DeadlineExceeded:
-		e.Kind = repo.Timeout
-		return e
-	case codes.Unauthenticated:
-		e.Kind = repo.Auth
-		return e
+	// Redacted first, so that no path below can return the raw text.
+	remoteKind := repo.Kind(0)
+	if e.Code == "REMOTE" {
+		remoteKind = readRemote(e)
+		e.Err = status.Error(st.Code(), "atomic:REMOTE: "+e.Message)
 	}
 
-	e.Kind = classifyCode(e)
+	switch {
+	case st.Code() == codes.Unavailable:
+		e.Kind = repo.Unavailable
+	case st.Code() == codes.DeadlineExceeded:
+		e.Kind = repo.Timeout
+	case st.Code() == codes.Unauthenticated:
+		e.Kind = repo.Auth
+	case e.Code == "REMOTE":
+		e.Kind = remoteKind
+	default:
+		e.Kind = classifyCode(e)
+	}
 	return e
 }
 
-// classifyCode is the part of §4.4's table that reads the prefix's code. It
-// may rewrite e.Message, for REMOTE.
+// classifyCode is the part of §4.4's table that reads the prefix's code,
+// except REMOTE, which [readRemote] classifies.
 func classifyCode(e *repo.Error) repo.Kind {
 	text := e.Message
 	switch e.Code {
 	case "REPOSITORY_NOT_FOUND":
 		return repo.NotRepository
 	case "REPOSITORY":
-		if mentionsLock(text) {
+		if lockText.MatchString(text) {
 			return repo.Locked
 		}
 	case "CHANGE_REJECTED":
@@ -104,8 +124,6 @@ func classifyCode(e *repo.Error) repo.Kind {
 		}
 	case "INVALID_ARGUMENT":
 		return repo.InvalidArgument
-	case "REMOTE":
-		return classifyRemote(e)
 	case "NOT_FOUND":
 		if remoteNotConfigured.MatchString(text) {
 			return repo.RemoteNotConfigured
@@ -116,24 +134,17 @@ func classifyCode(e *repo.Error) repo.Kind {
 	return repo.Internal
 }
 
-// mentionsLock reports whether a REPOSITORY error's text is about the
-// database being locked: redb reports "Database already open. Cannot acquire
-// lock.". The text is UNVERIFIED against the sidecar (§4.4).
-func mentionsLock(text string) bool {
-	lower := strings.ToLower(text)
-	return strings.Contains(lower, "lock") || strings.Contains(lower, "already open")
-}
-
-// classifyRemote classifies a REMOTE error by the JSON after its prefix, and
-// replaces e.Message with the JSON's message. JSON that does not parse is
-// RemoteRejected, with the text kept.
+// readRemote classifies a REMOTE error by the JSON after its prefix, and
+// replaces e.Message with the JSON's message field. JSON that does not parse
+// is RemoteRejected, with a fixed Message.
 //
 // The verify stages are checked before the conflict variant: libatomic raises
 // verify-patch with variant "conflict", and that is a push the remote did not
 // verify (the CLI's PushUnverified), not a divergence.
-func classifyRemote(e *repo.Error) repo.Kind {
+func readRemote(e *repo.Error) repo.Kind {
 	var f remoteFailure
 	if err := json.Unmarshal([]byte(e.Message), &f); err != nil {
+		e.Message = unreadableRemote
 		return repo.RemoteRejected
 	}
 	e.Message = f.Message

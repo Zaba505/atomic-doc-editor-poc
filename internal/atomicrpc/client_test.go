@@ -191,6 +191,7 @@ func TestClient_sendsTheContractVersionOnEveryCall(t *testing.T) {
 			c := s.next(t)
 			require.Equal(t, method, c.method)
 			require.Equal(t, []string{"2"}, c.versions, c.method)
+			require.Equal(t, []string{"kept"}, c.other, c.method)
 		}
 	})
 }

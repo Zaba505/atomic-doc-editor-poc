@@ -43,11 +43,12 @@ type failingDialer struct{ err error }
 func (d failingDialer) DialUnix(context.Context, string) (net.Conn, error) { return nil, d.err }
 
 // call is what a fake server observed of one call: the method, the contract
-// versions in its metadata, whether its context had a deadline, and a copy of
-// its request.
+// versions and x-other values in its metadata, whether its context had a
+// deadline, and a copy of its request.
 type call struct {
 	method      string
 	versions    []string
+	other       []string
 	hasDeadline bool
 	req         proto.Message
 }
@@ -140,6 +141,7 @@ func serve(t *testing.T, f fakes) *sidecar {
 		s.calls <- call{
 			method:      info.FullMethod,
 			versions:    md.Get("x-atomic-contract-version"),
+			other:       md.Get("x-other"),
 			hasDeadline: hasDeadline,
 			req:         proto.Clone(req.(proto.Message)),
 		}
