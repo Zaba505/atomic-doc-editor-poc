@@ -1,0 +1,4 @@
+# The clone job's build context is deploy/clone/. The image needs only
+# clone.sh.
+*
+!clone.sh

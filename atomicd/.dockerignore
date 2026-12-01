@@ -1,0 +1,7 @@
+# The sidecar's build context is atomicd/. cargo build --release needs only
+# Cargo.toml, Cargo.lock, rust-toolchain.toml and src/.
+.git
+target
+tests
+Dockerfile
+.dockerignore
