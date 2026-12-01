@@ -29,12 +29,8 @@ import (
 //go:embed templates/*.html
 var templates embed.FS
 
-// noIdentityText is design §7's missing-identity text, as a reader sees it.
-const noIdentityText = "No Atomic identity: recording and pushing are disabled. Create one with " +
-	"atomic identity new <name> --email <email> --set-default and register it with " +
-	"atomic identity register https://atomic.storage."
-
-var alice = &repo.Identity{Name: "alice", Email: "alice@example.com"}
+// alice is the author of the changes the fake editor records.
+var alice = repo.Author{Name: "alice", Email: "alice@example.com"}
 
 // sampleChanges is the panel of design §5.2: recordable files, and one entry
 // of each kind the panel can't record.
@@ -49,7 +45,6 @@ func sampleChanges() editor.ChangesView {
 			{Path: "empty.txt", Code: "M", State: editor.FileUnrecorded, Advice: "add at least one line, then record"},
 			{Path: ".vault/x.md", Code: "M", State: editor.FileUnrecorded, Advice: "managed by Atomic: record or restore it with the CLI"},
 		},
-		Identity: alice,
 	}
 }
 
@@ -205,7 +200,6 @@ func TestChangesPanel(t *testing.T) {
 		require.Contains(t, form, `<input type="hidden" name="view" value="feature">`)
 		require.Equal(t, []string{""}, messageValues(body))
 		require.Contains(t, form, `<button type="submit" class="record">Record</button>`)
-		require.NotContains(t, body, "No Atomic identity")
 	})
 
 	t.Run("the added warning", func(t *testing.T) {
@@ -219,26 +213,21 @@ func TestChangesPanel(t *testing.T) {
 	})
 
 	t.Run("the empty panel has no form", func(t *testing.T) {
-		body := serve(t, newSite(t, &fakeEditor{changes: editor.ChangesView{View: "feature", Identity: alice}}), http.MethodGet, "/changes", htmx).Body.String()
+		body := serve(t, newSite(t, &fakeEditor{changes: editor.ChangesView{View: "feature"}}), http.MethodGet, "/changes", htmx).Body.String()
 		require.Contains(t, body, `No unrecorded changes on view "feature"`)
 		require.NotContains(t, body, "Unrecorded on view")
 		require.NotContains(t, body, "<form")
 		require.NotContains(t, body, `name="message"`)
 	})
 
-	t.Run("with no identity, the entries and the no-identity text, but no form", func(t *testing.T) {
+	t.Run("the form is offered before any record, with no author known", func(t *testing.T) {
 		cv := sampleChanges()
-		cv.Identity = nil
+		cv.Authors = nil
 		body := serve(t, newSite(t, &fakeEditor{changes: cv}), http.MethodGet, "/changes", htmx).Body.String()
-		require.Empty(t, boxes(body))
-		require.NotContains(t, body, "<form")
-		require.NotContains(t, body, `name="message"`)
-		require.NotContains(t, body, "Record</button>")
-		e := entries(body)
-		require.Equal(t, "README.md M", e["README.md"])
-		require.Equal(t, "docs/c.md C resolve the markers and record", e["docs/c.md"])
-		require.Contains(t, text(body), noIdentityText)
-		require.Equal(t, 1, strings.Count(body, `class="no-identity"`))
+		require.Equal(t, map[string]bool{"docs/guide.md": false, "README.md": false}, boxes(body))
+		require.NotNil(t, recordForm.FindStringSubmatch(body), body)
+		require.Contains(t, body, `<button type="submit" class="record">Record</button>`)
+		require.NotContains(t, body, "identity")
 	})
 
 	t.Run("the open file is checked only on its full page", func(t *testing.T) {
@@ -267,7 +256,7 @@ func TestChangesPanel(t *testing.T) {
 	})
 
 	t.Run("html/template escapes the view and the paths", func(t *testing.T) {
-		cv := editor.ChangesView{View: "<v>", Identity: alice, Entries: []editor.ChangeEntry{
+		cv := editor.ChangesView{View: "<v>", Entries: []editor.ChangeEntry{
 			{Path: "<b>.md", Code: "M", Recordable: true},
 			{Path: "<i>.md", Code: "?", Advice: "x"},
 		}}
@@ -308,31 +297,28 @@ func TestChangesRefusal(t *testing.T) {
 	})
 }
 
+// TestNoIdentityTemplate checks that the no-identity banner is gone, with
+// every word of advice to run atomic's identity commands: the sidecar owns
+// the identity, and refuses to start without one (sidecar design §4.6).
 func TestNoIdentityTemplate(t *testing.T) {
 	t.Parallel()
 	names, err := fs.Glob(templates, "templates/*.html")
 	require.NoError(t, err)
-	var found []string
+	require.NotContains(t, names, "templates/no-identity.html")
 	for _, name := range names {
 		b, err := templates.ReadFile(name)
 		require.NoError(t, err)
-		if strings.Contains(string(b), "No Atomic identity") {
-			found = append(found, name)
+		for _, gone := range []string{"no-identity", "No Atomic identity", "atomic identity", "NoIdentity"} {
+			require.NotContains(t, string(b), gone, name)
 		}
 	}
-	require.Equal(t, []string{"templates/no-identity.html"}, found)
-
-	b, err := templates.ReadFile("templates/no-identity.html")
-	require.NoError(t, err)
-	require.Contains(t, string(b), `{{define "no-identity"`)
-	require.Equal(t, noIdentityText, text(strings.TrimSuffix(strings.TrimPrefix(string(b), `{{define "no-identity" -}}`), "{{- end}}\n")))
 }
 
 func TestRecordPaths(t *testing.T) {
 	t.Parallel()
 
 	t.Run("every path, in order, without exact duplicates", func(t *testing.T) {
-		ed := &fakeEditor{changes: sampleChanges(), recorded: editor.Recorded{Hash: "XH5475WV6QIVABCD", Message: "m", View: "feature", Identity: *alice}}
+		ed := &fakeEditor{changes: sampleChanges(), recorded: editor.Recorded{Hash: "XH5475WV6QIVABCD", Message: "m", View: "feature", Authors: []repo.Author{alice}}}
 		w := post(t, newSite(t, ed), recordFields("fix the guide", "docs/guide.md", "README.md", "docs/guide.md"))
 		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 		require.Equal(t, []editor.RecordRequest{{
@@ -426,7 +412,7 @@ func TestRecordMessage(t *testing.T) {
 
 	t.Run("1000 runes are accepted", func(t *testing.T) {
 		msg := strings.Repeat("é", 1000)
-		ed := &fakeEditor{changes: sampleChanges(), recorded: editor.Recorded{Hash: "XH5475WV6QIVABCD", Message: msg, View: "feature", Identity: *alice}}
+		ed := &fakeEditor{changes: sampleChanges(), recorded: editor.Recorded{Hash: "XH5475WV6QIVABCD", Message: msg, View: "feature", Authors: []repo.Author{alice}}}
 		w := post(t, newSite(t, ed), recordFields(msg, "README.md"))
 		require.Equal(t, http.StatusOK, w.Code)
 		require.Len(t, ed.records(), 1)
@@ -457,27 +443,8 @@ func TestRecordRefusals(t *testing.T) {
 			require.NotContains(t, body, "<c>")
 			require.Equal(t, []string{"fix it"}, messageValues(body))
 			require.True(t, boxes(body)["README.md"])
-			require.NotContains(t, body, "No Atomic identity")
 		})
 	}
-
-	t.Run("NoIdentity is a 422 with the no-identity text", func(t *testing.T) {
-		ref := &editor.Refusal{Reason: editor.NoIdentity, Message: "the identity bob doesn't exist on this machine"}
-		ed := &fakeEditor{changes: sampleChanges(), recordErr: ref}
-		w := post(t, newSite(t, ed), recordFields("fix it", "README.md"))
-		require.Equal(t, http.StatusUnprocessableEntity, w.Code)
-		body := w.Body.String()
-		require.Contains(t, text(problemDiv.FindStringSubmatch(body)[1]), noIdentityText)
-		require.NotContains(t, body, "bob")
-		require.Equal(t, []string{"fix it"}, messageValues(body))
-
-		// With no identity in the fresh panel either, the text shows once.
-		cv := sampleChanges()
-		cv.Identity = nil
-		ed = &fakeEditor{changes: cv, recordErr: ref}
-		body = post(t, newSite(t, ed), recordFields("fix it", "README.md")).Body.String()
-		require.Equal(t, 1, strings.Count(body, `class="no-identity"`))
-	})
 
 	t.Run("ViewChanged is a 409 with its Message", func(t *testing.T) {
 		msg := "the current view changed outside the editor (now main); reload"
@@ -534,13 +501,13 @@ func TestRecordRefusals(t *testing.T) {
 func TestRecordSuccess(t *testing.T) {
 	t.Parallel()
 	recorded := func(message string, paths ...string) editor.Recorded {
-		r := editor.Recorded{Hash: "XH5475WV6QIVNMFTAHZKXTPZBK3BCCRWXGFGPZ6BAW3O6RRUCXFQC", Message: message, View: "feature", Identity: *alice}
+		r := editor.Recorded{Hash: "XH5475WV6QIVNMFTAHZKXTPZBK3BCCRWXGFGPZ6BAW3O6RRUCXFQC", Message: message, View: "feature", Authors: []repo.Author{alice}}
 		for _, p := range paths {
 			r.Paths = append(r.Paths, mustPath(t, p))
 		}
 		return r
 	}
-	after := editor.ChangesView{View: "feature", Identity: alice, Entries: []editor.ChangeEntry{
+	after := editor.ChangesView{View: "feature", Authors: []repo.Author{alice}, Entries: []editor.ChangeEntry{
 		{Path: "docs/c.md", Code: "C", Advice: "resolve the markers and record"},
 	}}
 
@@ -568,7 +535,7 @@ func TestRecordSuccess(t *testing.T) {
 	})
 
 	t.Run("the fresh panel is empty and checks nothing", func(t *testing.T) {
-		ed := &fakeEditor{changes: editor.ChangesView{View: "feature", Identity: alice}, recorded: recorded("fix", "README.md")}
+		ed := &fakeEditor{changes: editor.ChangesView{View: "feature", Authors: []repo.Author{alice}}, recorded: recorded("fix", "README.md")}
 		body := post(t, newSite(t, ed), recordFields("fix", "README.md")).Body.String()
 		require.Contains(t, body, `No unrecorded changes on view "feature"`)
 		require.NotContains(t, body, " checked")
@@ -588,10 +555,28 @@ func TestRecordSuccess(t *testing.T) {
 		}
 	})
 
-	t.Run("html/template escapes the message, the view and the identity", func(t *testing.T) {
+	t.Run("two authors are joined", func(t *testing.T) {
+		r := recorded("fix", "README.md")
+		r.Authors = []repo.Author{alice, {Name: "bob", Email: "bob@example.com"}}
+		ed := &fakeEditor{changes: after, recorded: r}
+		w := post(t, newSite(t, ed), recordFields("fix", "README.md"))
+		require.Equal(t, http.StatusOK, w.Code)
+		require.Equal(t, "Recorded XH5475WV6QIV “fix” on view feature (1 file) as alice, bob", text(flashDiv.FindStringSubmatch(w.Body.String())[1]))
+	})
+
+	t.Run("a change with no author names the sidecar's identity", func(t *testing.T) {
+		r := recorded("fix", "README.md")
+		r.Authors = nil
+		ed := &fakeEditor{changes: after, recorded: r}
+		w := post(t, newSite(t, ed), recordFields("fix", "README.md"))
+		require.Equal(t, http.StatusOK, w.Code)
+		require.Equal(t, "Recorded XH5475WV6QIV “fix” on view feature (1 file) as the sidecar's identity", text(flashDiv.FindStringSubmatch(w.Body.String())[1]))
+	})
+
+	t.Run("html/template escapes the message, the view and the authors", func(t *testing.T) {
 		r := recorded("<b>x</b>", "README.md")
 		r.View = "<v>"
-		r.Identity.Name = "<alice>"
+		r.Authors[0].Name = "<alice>"
 		ed := &fakeEditor{changes: after, recorded: r}
 		w := post(t, newSite(t, ed), recordFields("<b>x</b>", "README.md"))
 		require.Equal(t, http.StatusOK, w.Code)

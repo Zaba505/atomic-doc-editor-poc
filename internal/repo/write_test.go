@@ -233,6 +233,23 @@ func TestRepo_Record(t *testing.T) {
 		requireCalls(t, script, argv, changeArgv(goldenPrefix))
 	})
 
+	t.Run("an empty identity leaves out --identity, so atomic signs with its default", func(t *testing.T) {
+		t.Parallel()
+		argv := []string{"--no-color", "record", "--message=" + goldenMessage, "--", "a.txt", "b.txt"}
+		r, script := newRepo(t,
+			// The sample's output, which doesn't depend on the identity flag.
+			atomicclitest.Step{Args: argv, Result: golden(t, "record")},
+			sampleStep(t, "change", changeArgv(goldenPrefix)),
+		)
+		got, err := r.Record(context.Background(), repo.RecordRequest{Message: goldenMessage, Paths: []string{"a.txt", "b.txt"}})
+		require.NoError(t, err)
+		require.Equal(t, goldenHash, got.Hash)
+		requireCalls(t, script, argv, changeArgv(goldenPrefix))
+		for _, arg := range script.Calls()[0].Args {
+			require.NotContains(t, arg, "--identity")
+		}
+	})
+
 	t.Run("refuses an incomplete request without running atomic", func(t *testing.T) {
 		t.Parallel()
 		cases := []struct {
@@ -243,7 +260,6 @@ func TestRepo_Record(t *testing.T) {
 			{"empty paths", repo.RecordRequest{Identity: "golden", Message: "m", Paths: []string{}}},
 			{"an empty path", repo.RecordRequest{Identity: "golden", Message: "m", Paths: []string{""}}},
 			{"an empty path among others", repo.RecordRequest{Identity: "golden", Message: "m", Paths: []string{"a.txt", "", "b.txt"}}},
-			{"empty identity", repo.RecordRequest{Message: "m", Paths: []string{"a.txt"}}},
 			{"empty message", repo.RecordRequest{Identity: "golden", Paths: []string{"a.txt"}}},
 			{"blank message", repo.RecordRequest{Identity: "golden", Message: " \t\n\r\n ", Paths: []string{"a.txt"}}},
 		}

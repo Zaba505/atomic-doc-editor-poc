@@ -112,11 +112,11 @@ func TestNew(t *testing.T) {
 		}
 	})
 
-	t.Run("Identity and Cloned may be empty, and New makes no call", func(t *testing.T) {
+	t.Run("Cloned may be empty, and New makes no call", func(t *testing.T) {
 		t.Parallel()
 		r, f := &fakeRepo{}, &fakeFiles{}
 		c := config(r, f)
-		c.Identity, c.Cloned = "", nil
+		c.Cloned = nil
 		s, err := editor.New(c)
 		require.NoError(t, err)
 		require.NotNil(t, s)
@@ -130,11 +130,11 @@ func TestReason(t *testing.T) {
 	all := []editor.Reason{
 		editor.Busy, editor.ViewChanged, editor.Stale, editor.Dirty, editor.NotEditable,
 		editor.NotRecordable, editor.NothingSelected, editor.EmptyFile, editor.ConflictMarkers,
-		editor.NothingToRecord, editor.NoIdentity, editor.InvalidViewName, editor.ViewExists,
+		editor.NothingToRecord, editor.InvalidViewName, editor.ViewExists,
 		editor.ViewNotFound, editor.Diverged, editor.RemoteRejected, editor.Auth,
 		editor.RemoteNotFound, editor.Offline, editor.Locked, editor.PushFailed,
 	}
-	require.Len(t, all, 21)
+	require.Len(t, all, 20)
 	seen := map[string]bool{}
 	for i, r := range all {
 		if i > 0 {

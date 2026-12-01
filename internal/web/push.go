@@ -20,8 +20,8 @@ const (
 	rejectedText        = "the remote refused the update, probably because it changed."
 	rejectedPullText    = `Pull is out of scope here. First save and record every edit here (the changes panel must be empty; pull re-materializes the view and has no dirty-copy guard), then run "atomic pull" in a terminal, resolve, record, and Push again.`
 	rejectedEntriesText = "Before you pull, record or restore these files:"
-	authAdviceText      = `. Check it with "atomic identity whoami" and register it with "atomic identity register https://atomic.storage".`
-	notFoundText        = `project not found, or not visible to your identity (atomic.storage answers 404 for private projects). Check DOCEDIT_PROJECT_URL and register your identity with "atomic identity register https://atomic.storage".`
+	authAdviceText      = ". The sidecar's identity must be registered with atomic.storage; ATOMICD_IDENTITY picks which identity the sidecar uses."
+	notFoundText        = "project not found, or not visible to the sidecar's identity (atomic.storage answers 404 for private projects). Check DOCEDIT_PROJECT_URL, and that the sidecar's identity is registered with atomic.storage; ATOMICD_IDENTITY picks which identity the sidecar uses."
 	offlineText         = "couldn't reach the remote; retry later. The working copy is unchanged; only recorded changes were involved."
 	pushFailedText      = "The push failed:"
 	noPushViewProblem   = "the form doesn't say which view to push; close it and open Push… again"
@@ -38,11 +38,10 @@ type chainLink struct {
 type pushConfirm struct {
 	URL        string // POST /push
 	View       string
-	Lead       string // "Push view <v> to origin (<url>) as <identity>."
+	Lead       string // "Push view <v> to origin (<url>) as <authors>."
 	Chain      []chainLink
 	Draft      bool   // the current view's scope is draft
 	Unrecorded string // the unrecorded-edits sentence, or ""
-	NoIdentity bool
 	NoOrigin   bool
 	CanPush    bool
 }
@@ -55,9 +54,8 @@ func newPushConfirm(plan editor.PushPlan) pushConfirm {
 		Lead:       pushLead(plan),
 		Chain:      make([]chainLink, 0, len(plan.Chain)),
 		Unrecorded: unrecordedSentence(plan.Unrecorded),
-		NoIdentity: plan.Identity == nil,
 		NoOrigin:   plan.Origin == nil,
-		CanPush:    plan.Identity != nil && plan.Origin != nil,
+		CanPush:    plan.Origin != nil,
 	}
 	for _, v := range plan.Chain {
 		c.Chain = append(c.Chain, chainLink{Name: v.Name, Scope: v.Scope, Push: newPushView(v)})
@@ -69,17 +67,15 @@ func newPushConfirm(plan editor.PushPlan) pushConfirm {
 }
 
 // pushLead is the confirmation's first sentence. It leaves out origin's URL
-// when there is no origin, and the identity when there is none, since the
-// dialog then says why Confirm is disabled.
+// when there is no origin, since the dialog then says why Confirm is
+// disabled. It names the last recorded change's authors, or the sidecar's
+// identity before the first record (sidecar design §4.6).
 func pushLead(plan editor.PushPlan) string {
 	s := "Push view " + plan.View + " to origin"
 	if plan.Origin != nil {
 		s += " (" + plan.Origin.URL.String() + ")"
 	}
-	if plan.Identity != nil {
-		s += " as " + plan.Identity.Name
-	}
-	return s + "."
+	return s + " as " + signedBy(plan.Authors) + "."
 }
 
 // unrecordedSentence is the confirmation's warning about n unrecorded
@@ -119,11 +115,10 @@ func (u *ui) pushConfirmView(w http.ResponseWriter, r *http.Request) error {
 
 // pushResult is the data of the push-result template.
 type pushResult struct {
-	OK         bool
-	Lines      []string // what the push did, or the guidance for why it didn't
-	NoIdentity bool
-	Blockers   []editor.Blocker // the files to record or restore before a pull
-	Atomic     *atomicErr
+	OK       bool
+	Lines    []string         // what the push did, or the guidance for why it didn't
+	Blockers []editor.Blocker // the files to record or restore before a pull
+	Atomic   *atomicErr
 }
 
 // push serves POST /push: it pushes the form's view to origin and shows what
@@ -141,7 +136,7 @@ func (u *ui) push(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return u.pushError(w, r, view, err)
 	}
-	done := pushResult{OK: true, Lines: []string{"Pushed view " + pushed.View + " to origin as " + pushed.Identity.Name + "."}}
+	done := pushResult{OK: true, Lines: []string{"Pushed view " + pushed.View + " to origin as " + signedBy(pushed.Authors) + "."}}
 	switch {
 	case pushed.Result.UpToDate:
 		done.Lines = append(done.Lines, "Already up to date")
@@ -159,7 +154,7 @@ func (u *ui) pushAnswer(w http.ResponseWriter, status int, res pushResult) error
 	return render(w, u.tmpl, status, "push-result", res)
 }
 
-// pushError answers a failed Push: ViewChanged is a 409 and NoIdentity a 422;
+// pushError answers a failed Push: ViewChanged is a 409;
 // a refusal of atomic's is a 502 with its guidance and atomic's own words;
 // Busy and Locked are fail's 503; anything else is returned, for the
 // ErrorPage. None of them sets HX-Trigger.
@@ -172,8 +167,6 @@ func (u *ui) pushError(w http.ResponseWriter, r *http.Request, view string, err 
 	switch ref.Reason {
 	case editor.ViewChanged:
 		return u.pushAnswer(w, http.StatusConflict, pushResult{Lines: []string{ref.Message}})
-	case editor.NoIdentity:
-		return u.pushAnswer(w, http.StatusUnprocessableEntity, pushResult{NoIdentity: true})
 	case editor.Diverged:
 		res.Lines = []string{"the remote already has a view named " + view + " with a different scope or parent. Create a new view from this one and push that instead."}
 	case editor.RemoteRejected:

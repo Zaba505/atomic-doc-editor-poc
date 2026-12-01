@@ -119,6 +119,17 @@ func TestClone(t *testing.T) {
 		require.NoError(t, script.Done())
 	})
 
+	t.Run("an empty identity leaves out --identity, so atomic pushes as its default", func(t *testing.T) {
+		t.Parallel()
+		argv := []string{"--no-color", "push", "--from-view=dev", "--to-view=dev", "--timeout=5", "--", "origin"}
+		r, script := newRepo(t, atomicclitest.Step{Args: argv})
+		req := pushRequest()
+		req.Identity = ""
+		_, err := r.Push(context.Background(), req)
+		require.NoError(t, err)
+		requireOneCall(t, script, argv, testDir)
+	})
+
 	t.Run("refuses a malformed request and runs nothing", func(t *testing.T) {
 		t.Parallel()
 		cases := []struct {
@@ -237,6 +248,17 @@ func TestRepo_Push(t *testing.T) {
 		}
 	})
 
+	t.Run("an empty identity leaves out --identity, so atomic pushes as its default", func(t *testing.T) {
+		t.Parallel()
+		argv := []string{"--no-color", "push", "--from-view=dev", "--to-view=dev", "--timeout=5", "--", "origin"}
+		r, script := newRepo(t, atomicclitest.Step{Args: argv})
+		req := pushRequest()
+		req.Identity = ""
+		_, err := r.Push(context.Background(), req)
+		require.NoError(t, err)
+		requireOneCall(t, script, argv, testDir)
+	})
+
 	t.Run("refuses a malformed request and runs nothing", func(t *testing.T) {
 		t.Parallel()
 		cases := []struct {
@@ -247,7 +269,6 @@ func TestRepo_Push(t *testing.T) {
 			{"another remote", func(r *repo.PushRequest) { r.Remote = "upstream" }},
 			{"origin with a space", func(r *repo.PushRequest) { r.Remote = "origin " }},
 			{"empty view", func(r *repo.PushRequest) { r.View = "" }},
-			{"empty identity", func(r *repo.PushRequest) { r.Identity = "" }},
 			{"identity with NUL", func(r *repo.PushRequest) { r.Identity = "gol\x00den" }},
 			{"zero timeout", func(r *repo.PushRequest) { r.RequestTimeout = 0 }},
 			{"timeout under 1s", func(r *repo.PushRequest) { r.RequestTimeout = 500 * time.Millisecond }},

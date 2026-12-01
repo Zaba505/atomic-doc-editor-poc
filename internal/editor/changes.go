@@ -13,10 +13,10 @@ import (
 // ChangesView is the changes panel: every unrecorded entry, which of them can
 // be recorded here, and what to do with the rest.
 type ChangesView struct {
-	View         string         // status.View
-	Entries      []ChangeEntry  // one per status entry, in status order
-	AddedWarning bool           // some entry is "added": unselected added files will be un-staged
-	Identity     *repo.Identity // nil: record is disabled (D7)
+	View         string        // status.View
+	Entries      []ChangeEntry // one per status entry, in status order
+	AddedWarning bool          // some entry is "added": unselected added files will be un-staged
+	Authors      []repo.Author // the last recorded change's authors, or nil before the first record (sidecar design §4.6)
 }
 
 // ChangeEntry is one status entry in a [ChangesView].
@@ -99,8 +99,8 @@ func (s *Service) classify(e repo.StatusEntry) (ChangeEntry, error) {
 }
 
 // Changes returns the changes panel: one entry per status entry, each
-// classified, and the effective identity that would sign a record. It only
-// reads.
+// classified, and the authors of the last change recorded in this run. It
+// only reads.
 func (s *Service) Changes(ctx context.Context) (ChangesView, error) {
 	release, err := s.acquire(ctx, "changes")
 	if err != nil {
@@ -112,12 +112,8 @@ func (s *Service) Changes(ctx context.Context) (ChangesView, error) {
 	if err != nil {
 		return ChangesView{}, err
 	}
-	id, err := s.effectiveIdentity(ctx)
-	if err != nil {
-		return ChangesView{}, err
-	}
 
-	v := ChangesView{View: st.View, Identity: id, Entries: make([]ChangeEntry, 0, len(st.Entries))}
+	v := ChangesView{View: st.View, Authors: s.lastAuthors(), Entries: make([]ChangeEntry, 0, len(st.Entries))}
 	for _, e := range st.Entries {
 		c, err := s.classify(e)
 		if err != nil {

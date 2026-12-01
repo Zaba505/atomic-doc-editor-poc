@@ -20,17 +20,16 @@ type RecordRequest struct {
 
 // Recorded is what a successful [Service.Record] recorded.
 type Recorded struct {
-	Hash     string        // repo.Change.Hash, in full
-	Message  string        // the request's message, unchanged
-	View     string        // status.View when the record ran
-	Identity repo.Identity // the effective identity that signed it
-	Paths    []workspace.Path
+	Hash    string        // repo.Change.Hash, in full
+	Message string        // the request's message, unchanged
+	View    string        // status.View when the record ran
+	Authors []repo.Author // repo.Change.Authors: who signed it (sidecar design §4.6)
+	Paths   []workspace.Path
 }
 
 // The messages of the refusals Record gives (§7).
 const (
 	nothingSelectedMessage = "select at least one file to record"
-	noIdentityMessage      = "no Atomic identity; recording and pushing are disabled"
 	notRecordableMessage   = "these files can't be recorded here:"
 	emptyFileMessage       = "Atomic 0.22.1 can record emptying a file as deleting it; keep at least one line"
 	conflictMarkersMessage = "resolve the conflict markers in these files, then record:"
@@ -79,12 +78,17 @@ func redact(op, stage string, err error) error {
 	return &failure{op: op, stage: stage, err: err}
 }
 
-// Record records exactly req.Paths as one Atomic change, signed by the
-// effective identity, following §5.4 (Record a change). It refuses, calling
-// nothing after the refusing gate: a busy semaphore; a form from another
-// view; an empty selection; no effective identity; and any selected file
-// that isn't recordable (§5.3), naming each such file. A path given twice is
-// recorded once.
+// Record records exactly req.Paths as one Atomic change, following §5.4
+// (Record a change). It sends no identity: whoever signs is the sidecar's
+// business (sidecar design SD4). It refuses, calling nothing after the
+// refusing gate: a busy semaphore; a form from another view; an empty
+// selection; and any selected file that isn't recordable (§5.3), naming each
+// such file. A path given twice is recorded once.
+//
+// A successful record remembers the change's authors, in memory for this run
+// only, for [Service.Changes], [Service.PushPlan], [Service.Push] and
+// [Service.Overview] to report (sidecar design §4.6). Nothing else changes
+// what is remembered.
 //
 // Its reads run under ctx with CLITimeout. The record itself runs under the
 // service's lifetime with CLITimeout, so that closing the tab never stops
@@ -109,14 +113,6 @@ func (s *Service) Record(ctx context.Context, req RecordRequest) (Recorded, erro
 		return Recorded{}, &Refusal{Reason: NothingSelected, Message: nothingSelectedMessage}
 	}
 
-	id, err := s.effectiveIdentity(ctx)
-	if err != nil {
-		return Recorded{}, redact("record", "identity", err)
-	}
-	if id == nil {
-		return Recorded{}, &Refusal{Reason: NoIdentity, Message: noIdentityMessage}
-	}
-
 	if err := s.recordable(st, paths); err != nil {
 		return Recorded{}, err
 	}
@@ -124,11 +120,12 @@ func (s *Service) Record(ctx context.Context, req RecordRequest) (Recorded, erro
 	// Expected fences the record on the Status read above, under the same
 	// semaphore (sidecar design SD15): a view moved outside the editor since
 	// then fails as Stale instead of recording onto the wrong view.
-	change, err := s.record(repo.RecordRequest{Identity: id.Name, Message: req.Message, Paths: strs(paths), Expected: st.State})
+	change, err := s.record(repo.RecordRequest{Message: req.Message, Paths: strs(paths), Expected: st.State})
 	if err != nil {
-		return Recorded{}, recordError(err, id.Name)
+		return Recorded{}, recordError(err)
 	}
-	return Recorded{Hash: change.Hash, Message: req.Message, View: st.View, Identity: *id, Paths: paths}, nil
+	s.remember(change.Authors)
+	return Recorded{Hash: change.Hash, Message: req.Message, View: st.View, Authors: slices.Clone(change.Authors), Paths: paths}, nil
 }
 
 // record runs Repo.Record under context.WithTimeout(Lifetime, CLITimeout).
@@ -138,9 +135,8 @@ func (s *Service) record(req repo.RecordRequest) (repo.Change, error) {
 	return s.cfg.Repo.Record(ctx, req)
 }
 
-// recordError turns Repo.Record's error into what Record returns. name is
-// the effective identity's name, for the IdentityMissing message.
-func recordError(err error, name string) error {
+// recordError turns Repo.Record's error into what Record returns.
+func recordError(err error) error {
 	var re *repo.Error
 	if errors.As(err, &re) {
 		switch re.Kind {
@@ -148,8 +144,6 @@ func recordError(err error, name string) error {
 			return &Refusal{Reason: NothingToRecord, Message: nothingToRecordMessage, Atomic: re}
 		case repo.ConflictMarkers:
 			return &Refusal{Reason: ConflictMarkers, Message: conflictMarkersMessage, Atomic: re}
-		case repo.IdentityMissing:
-			return &Refusal{Reason: NoIdentity, Message: "the identity " + name + " doesn't exist on this machine", Atomic: re}
 		}
 	}
 	return redact("record", "atomic", repoError("record", err))

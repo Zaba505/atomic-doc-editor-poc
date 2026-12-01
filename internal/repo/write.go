@@ -36,17 +36,18 @@ var recordHeader = regexp.MustCompile(`^\[(?P<view>.+) \d+/(?P<prefix>[A-Z2-7]{8
 // changeHash is a full change hash: 52 base32 characters.
 var changeHash = regexp.MustCompile(`^[A-Z2-7]{52}$`)
 
-// Record runs `record --identity=<req.Identity> --message=<req.Message> --
+// Record runs `record [--identity=<req.Identity>] --message=<req.Message> --
 // <req.Paths...>` and then `change --format=json -- <prefix>` for the prefix
 // the record printed, and returns the recorded change.
 //
 // req.Identity is an identity name (D6) and is passed unchanged, as is
-// req.Message, newlines included. The paths keep their order. Record refuses,
-// running nothing, a request with no paths or with an empty path, with no
-// identity, or whose message has no non-space character: without paths atomic
-// would record every tracked change (D3), and without an identity it would
-// sign as whoever it chose (D6, D7). req.Expected is ignored: the CLI has no
-// fence to carry it.
+// req.Message, newlines included. An empty req.Identity leaves out
+// --identity, so atomic signs with its default identity: the editor no
+// longer names one (sidecar design SD4, §4.6). The paths keep their order.
+// Record refuses, running nothing, a request with no paths or with an empty
+// path, or whose message has no non-space character: without paths atomic
+// would record every tracked change (D3). req.Expected is ignored: the CLI
+// has no fence to carry it.
 //
 // Each command holds the Repo's mutex for that command only, so another call
 // can run between the record and the lookup. Output that is not a record
@@ -63,14 +64,16 @@ func (r *Repo) Record(ctx context.Context, req RecordRequest) (Change, error) {
 		return Change{}, errors.New("repo: record: no paths to record")
 	case slices.Contains(req.Paths, ""):
 		return Change{}, errors.New("repo: record: a path is empty")
-	case req.Identity == "":
-		return Change{}, errors.New("repo: record: identity is empty")
 	case strings.TrimSpace(req.Message) == "":
 		return Change{}, errors.New("repo: record: message is empty")
 	}
+	var flags []string
+	if req.Identity != "" {
+		flags = append(flags, "--identity="+req.Identity)
+	}
 	res, err := r.run(ctx, opRecord, atomiccli.Command{
 		Sub:      []string{"record"},
-		Flags:    []string{"--identity=" + req.Identity, "--message=" + req.Message},
+		Flags:    append(flags, "--message="+req.Message),
 		Operands: req.Paths,
 	})
 	if err != nil {

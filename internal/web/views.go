@@ -80,8 +80,8 @@ type viewOption struct {
 	Push                pushView
 }
 
-// identityView is the identity line's data.
-type identityView struct {
+// signerView is one author on the identity line.
+type signerView struct {
 	Name, Email string
 }
 
@@ -95,8 +95,8 @@ type viewbarView struct {
 	All       bool
 	Current   string
 	Options   []viewOption
-	Push      *pushView // the current view's push state, or nil when it isn't listed
-	Identity  *identityView
+	Push      *pushView    // the current view's push state, or nil when it isn't listed
+	Signers   []signerView // the last recorded change's authors; empty before the first record (sidecar design §4.6)
 }
 
 // newViewbarView is o as the viewbar shows it.
@@ -128,8 +128,8 @@ func newViewbarView(o editor.Overview) viewbarView {
 		}
 		v.Options = append(v.Options, opt)
 	}
-	if o.Identity != nil {
-		v.Identity = &identityView{Name: o.Identity.Name, Email: o.Identity.Email}
+	for _, a := range o.Authors {
+		v.Signers = append(v.Signers, signerView{Name: a.Name, Email: a.Email})
 	}
 	return v
 }
@@ -137,17 +137,15 @@ func newViewbarView(o editor.Overview) viewbarView {
 // viewsBanner is what an Overview adds to #banner.
 type viewsBanner struct {
 	NeedsReindex string // the needs-reindex text, or ""
-	NoIdentity   bool
 }
 
 // newViewsBanner is o's part of #banner: the needs-reindex text, naming
-// workDir, and the missing identity.
+// workDir.
 func newViewsBanner(o editor.Overview, workDir string) viewsBanner {
 	var b viewsBanner
 	if o.NeedsReindex {
 		b.NeedsReindex = needsReindexText + workDir + " to rebuild it."
 	}
-	b.NoIdentity = o.Identity == nil
 	return b
 }
 

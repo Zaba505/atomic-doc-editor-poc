@@ -171,13 +171,12 @@ func TestChangesContext(t *testing.T) {
 		start := time.Now()
 		r := &fakeRepo{statuses: []statusResult{{st: status("dev")}}}
 		c := config(r, &fakeFiles{})
-		c.Identity = "alice"
 		s := newService(t, c)
 
 		_, err := s.Changes(t.Context())
 		require.NoError(t, err)
 
-		require.Equal(t, []string{"Status", "IdentityByName"}, r.Ops())
+		require.Equal(t, []string{"Status"}, r.Ops())
 		for _, call := range r.Calls() {
 			require.True(t, call.HasDeadline, call.Op)
 			require.Equal(t, start.Add(c.CLITimeout), call.Deadline, call.Op)

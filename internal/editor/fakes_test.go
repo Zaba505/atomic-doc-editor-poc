@@ -67,8 +67,7 @@ type statusResult struct {
 
 // fakeRepo is an in-memory editor.Repo. Status answers from statuses in
 // order and repeats the last one; Tracked answers from tracked; Views answers
-// views and viewsErr; Whoami answers whoami and whoamiErr; IdentityByName
-// answers byName and byNameErr, whatever name it is given. onStatus, when
+// views and viewsErr. onStatus, when
 // set, runs inside each Status call with its context and 0-based index, and
 // onRecord, when set, answers each Record call; onSwitch and onCreate, when
 // set, answer each SwitchView and CreateView call, which otherwise succeed.
@@ -83,10 +82,6 @@ type fakeRepo struct {
 	trackedErr error
 	views      repo.ViewList
 	viewsErr   error
-	whoami     repo.Identity
-	whoamiErr  error
-	byName     repo.Identity
-	byNameErr  error
 	onStatus   func(ctx context.Context, n int)
 	onRecord   func(ctx context.Context, req repo.RecordRequest) (repo.Change, error)
 	onSwitch   func(ctx context.Context, name string) error
@@ -158,24 +153,6 @@ func (r *fakeRepo) Views(ctx context.Context) (repo.ViewList, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.views, r.viewsErr
-}
-
-func (r *fakeRepo) Whoami(ctx context.Context) (repo.Identity, error) {
-	r.flight.enter()
-	defer r.flight.exit()
-	r.record(ctx, "Whoami", "")
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.whoami, r.whoamiErr
-}
-
-func (r *fakeRepo) IdentityByName(ctx context.Context, name string) (repo.Identity, error) {
-	r.flight.enter()
-	defer r.flight.exit()
-	r.record(ctx, "IdentityByName", name)
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.byName, r.byNameErr
 }
 
 // Record keeps req and answers onRecord, or an empty change when it is nil.

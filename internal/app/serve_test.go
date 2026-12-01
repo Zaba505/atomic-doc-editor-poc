@@ -41,9 +41,6 @@ var (
 	bannerDiv       = regexp.MustCompile(`(?s)<div id="banner">(.*?)</div>`)
 )
 
-// noIdentityBanner is #23's no-identity text as the page renders it.
-const noIdentityBanner = `<p class="no-identity" role="note">No Atomic identity: recording and pushing are disabled. Create one with <code>atomic identity new &lt;name&gt; --email &lt;email&gt; --set-default</code> and register it with <code>atomic identity register https://atomic.storage</code>.</p>`
-
 // session is a client of a running app that trusts only the certificate the
 // run printed, holding the session cookie once it has one.
 type session struct {
@@ -262,7 +259,7 @@ const recordedHash = "WQ7MKD3UFPV2HOAJ5NIZ4XB6GLRTYC2SEW3KJD7PQMVHU5LNAXFA"
 func recordSteps(message string) []atomicclitest.Step {
 	return []atomicclitest.Step{
 		{
-			Args: []string{"--no-color", "record", "--identity=golden", "--message=" + message, "--", "README.md"},
+			Args: []string{"--no-color", "record", "--message=" + message, "--", "README.md"},
 			Result: atomiccli.Result{Stdout: []byte("[dev 3/" + recordedHash[:12] + "] " + message + "\n" +
 				" 1 file changed, +2 vertices, ~0 edges, 14 bytes\n" +
 				" 1 line (+1 -0 ~0)\n" +
@@ -295,7 +292,8 @@ func recordSteps(message string) []atomicclitest.Step {
 }
 
 // requireRecordCall requires that the script was asked to record exactly
-// README.md with message, signed by whoami's identity.
+// README.md with message, naming no identity: atomic signs with its default
+// (sidecar design §4.6).
 func requireRecordCall(t *testing.T, r *serviceRun, message string) {
 	t.Helper()
 	var records [][]string
@@ -304,7 +302,7 @@ func requireRecordCall(t *testing.T, r *serviceRun, message string) {
 			records = append(records, c.Args[1:])
 		}
 	}
-	require.Equal(t, [][]string{{"record", "--identity=golden", "--message=" + message, "--", "README.md"}}, records)
+	require.Equal(t, [][]string{{"record", "--message=" + message, "--", "README.md"}}, records)
 }
 
 func TestServeLinkAndCertificate(t *testing.T) {
@@ -362,8 +360,8 @@ func TestServeSession(t *testing.T) {
 					// GET / with the cookie: the tree, the changes panel and
 					// the overview.
 					statusStep(th),
-					statusStep(th), whoamiStep(),
-					statusStep(th), viewsStep(th), whoamiStep(),
+					statusStep(th),
+					statusStep(th), viewsStep(th),
 				)
 			},
 		})
@@ -401,11 +399,11 @@ func TestServeOpenSaveRecord(t *testing.T) {
 				// PUT /files/README.md: status and log before the write,
 				// status after it.
 				steps = append(steps, statusStep(th), trackedStep(), readmeStatusStep(th))
-				// POST /changes: status and identity, the record, then the
-				// fresh panel's status and identity.
-				steps = append(steps, readmeStatusStep(th), whoamiStep())
+				// POST /changes: status, the record, then the fresh panel's
+				// status.
+				steps = append(steps, readmeStatusStep(th))
 				steps = append(steps, recordSteps(message)...)
-				return append(steps, statusStep(th), whoamiStep())
+				return append(steps, statusStep(th))
 			},
 		})
 		r.listening(t)
@@ -466,10 +464,11 @@ func TestServeBanners(t *testing.T) {
 					versionStep("atomic 0.23.0"),
 					statusStep(th), remotesStep(), viewsStep(th),
 					noWhoamiStep(),
-					// GET /: the tree, the changes panel and the overview.
+					// GET /: the tree, the changes panel and the overview,
+					// none of which asks for an identity.
 					statusStep(th),
-					statusStep(th), noWhoamiStep(),
-					statusStep(th), viewsStep(th), noWhoamiStep(),
+					statusStep(th),
+					statusStep(th), viewsStep(th),
 				}
 			},
 		})
@@ -484,11 +483,12 @@ func TestServeBanners(t *testing.T) {
 		require.NotNil(t, m, "no #banner in %s", body)
 		banner := m[1]
 		require.Equal(t, 1, strings.Count(banner, `<p class="warning">atomic 0.23.0 is untested; this editor is tested with atomic 0.22.x</p>`), "banner: %s", banner)
-		require.Equal(t, 1, strings.Count(banner, noIdentityBanner), "banner: %s", banner)
-		require.Equal(t, 1, strings.Count(banner, "No Atomic identity"), "banner: %s", banner)
 		require.Equal(t, 1, strings.Count(banner, "is untested"), "banner: %s", banner)
 		require.Equal(t, 1, strings.Count(body, "is untested"), "body: %s", body)
-		require.Equal(t, 1, strings.Count(body, "No Atomic identity"), "body: %s", body)
+		// The page has no no-identity banner: the sidecar owns the identity
+		// (sidecar design §4.6).
+		require.NotContains(t, body, "No Atomic identity", "body: %s", body)
+		require.NotContains(t, body, "no-identity", "body: %s", body)
 
 		r.stop(t)
 		r.done(t)

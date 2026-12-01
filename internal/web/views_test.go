@@ -29,7 +29,7 @@ func sampleOverview() editor.Overview {
 			{Name: "solo", Scope: "draft", Parent: "dev", Push: editor.PushStateLocalOnly},
 			{Name: "old", Scope: "shared", Push: editor.PushStateUnknown},
 		},
-		Identity: alice,
+		Authors: []repo.Author{alice},
 	}
 }
 
@@ -255,13 +255,29 @@ func TestViewbarContents(t *testing.T) {
 	})
 
 	t.Run("the identity line", func(t *testing.T) {
-		body := serve(t, newSite(t, &fakeEditor{overview: sampleOverview()}), http.MethodGet, "/views", htmx).Body.String()
-		require.Equal(t, "identity: alice <alice@example.com> (signs records and pushes)", html.UnescapeString(identityLine.FindStringSubmatch(body)[1]))
+		line := func(o editor.Overview) string {
+			body := serve(t, newSite(t, &fakeEditor{overview: o}), http.MethodGet, "/views", htmx).Body.String()
+			m := identityLine.FindStringSubmatch(body)
+			require.NotNil(t, m, body)
+			return html.UnescapeString(m[1])
+		}
+
+		require.Equal(t, "signed by alice <alice@example.com>", line(sampleOverview()), "the last author")
 
 		o := sampleOverview()
-		o.Identity = nil
-		body = serve(t, newSite(t, &fakeEditor{overview: o}), http.MethodGet, "/views", htmx).Body.String()
-		require.Equal(t, "identity: none (recording and pushing are disabled)", identityLine.FindStringSubmatch(body)[1])
+		o.Authors = nil
+		require.Equal(t, "signed by the sidecar's identity", line(o), "before the first record")
+
+		o.Authors = []repo.Author{{Name: "alice"}}
+		require.Equal(t, "signed by alice", line(o), "no email, no brackets")
+
+		o.Authors = []repo.Author{alice, {Name: "bob", Email: "bob@example.com"}}
+		require.Equal(t, "signed by alice <alice@example.com>, bob <bob@example.com>", line(o), "two authors joined")
+
+		o.Authors = []repo.Author{{Name: "<b>", Email: "<i>"}}
+		body := serve(t, newSite(t, &fakeEditor{overview: o}), http.MethodGet, "/views", htmx).Body.String()
+		require.NotContains(t, body, "<b>")
+		require.NotContains(t, body, "<i>")
 	})
 
 	t.Run("one template gives the push-state text", func(t *testing.T) {
@@ -292,7 +308,6 @@ func TestPageViewbar(t *testing.T) {
 			require.Contains(t, headerBlock.FindStringSubmatch(body)[1], `<div id="viewbar" `)
 			require.Equal(t, []bool{false}, ed.overviewCalls())
 			require.NotContains(t, bannerBlock.FindStringSubmatch(body)[1], "stale file index")
-			require.NotContains(t, bannerBlock.FindStringSubmatch(body)[1], `class="no-identity"`)
 		})
 
 		t.Run(target+" shows the needs-reindex banner", func(t *testing.T) {
@@ -304,15 +319,14 @@ func TestPageViewbar(t *testing.T) {
 			require.Contains(t, banner, `Atomic reports a stale file index, so some files may show as modified. Run "atomic status --reindex" in /home/u/work to rebuild it.`)
 		})
 
-		t.Run(target+" shows the no-identity banner once", func(t *testing.T) {
+		t.Run(target+" has no identity banner before the first record", func(t *testing.T) {
 			o := sampleOverview()
-			o.Identity = nil
+			o.Authors = nil
 			ed := &fakeEditor{tree: sampleTree(t), changes: sampleChanges(), open: guide(t, "# Guide\n"), overview: o}
 			body := serve(t, newSite(t, ed), http.MethodGet, target, nil).Body.String()
-			banner := bannerBlock.FindStringSubmatch(body)[1]
-			require.Contains(t, text(banner), noIdentityText)
-			require.Equal(t, 1, strings.Count(banner, `class="no-identity"`))
-			require.Equal(t, 1, strings.Count(body, `class="no-identity"`))
+			banner := text(bannerBlock.FindStringSubmatch(body)[1])
+			require.NotContains(t, banner, "identity")
+			require.NotContains(t, body, "No Atomic identity")
 		})
 	}
 
@@ -447,7 +461,7 @@ func TestSwitchView(t *testing.T) {
 	})
 
 	t.Run("any other error goes to the ErrorPage", func(t *testing.T) {
-		for _, err := range []error{errors.New("disk on fire"), &editor.Refusal{Reason: editor.NoIdentity, Message: "secret"}} {
+		for _, err := range []error{errors.New("disk on fire"), &editor.Refusal{Reason: editor.Auth, Message: "secret"}} {
 			ed := &fakeEditor{switchErr: err}
 			w := sendForm(t, newSite(t, ed), http.MethodPut, "/views/current", switchFields("feature", "dev", ""))
 			require.Equal(t, http.StatusInternalServerError, w.Code)

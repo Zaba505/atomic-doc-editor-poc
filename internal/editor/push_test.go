@@ -28,14 +28,12 @@ func remote(t *testing.T, name string) repo.Remote {
 }
 
 // pushRepo is a fakeRepo on feature, whose chain is dev → feature, with
-// alice as atomic's default identity and origin as its only remote. Its
-// Status answers status("feature", entries...).
+// origin as its only remote. Its Status answers status("feature", entries...).
 func pushRepo(t *testing.T, entries ...repo.StatusEntry) *fakeRepo {
 	t.Helper()
 	return &fakeRepo{
 		statuses: []statusResult{{st: status("feature", entries...)}},
 		views:    viewList("feature", view("dev", "", "S1", 3), view("feature", "dev", "F1", 5)),
-		whoami:   alice,
 		remotes:  []repo.Remote{remote(t, "origin")},
 	}
 }
@@ -101,9 +99,9 @@ func TestPushRequestAndResult(t *testing.T) {
 
 	got, err := s.Push(t.Context(), editor.PushRequest{View: "feature"})
 	require.NoError(t, err)
-	require.Equal(t, editor.Pushed{View: "feature", Identity: alice, Result: result}, got)
-	require.Equal(t, []repo.PushRequest{{Remote: "origin", View: "feature", Identity: "alice", RequestTimeout: c.RequestTimeout}}, r.Pushes())
-	require.Equal(t, []string{"Status", "Whoami", "Push", "Views"}, r.Ops())
+	require.Equal(t, editor.Pushed{View: "feature", Result: result}, got)
+	require.Equal(t, []repo.PushRequest{{Remote: "origin", View: "feature", RequestTimeout: c.RequestTimeout}}, r.Pushes())
+	require.Equal(t, []string{"Status", "Push", "Views"}, r.Ops())
 }
 
 func TestPushStateAfterPush(t *testing.T) {
@@ -178,93 +176,41 @@ func TestPushStateAfterPush(t *testing.T) {
 	})
 }
 
-func TestPushIdentity(t *testing.T) {
+// TestPushNoIdentity is sidecar design SD4 from the editor's side: a push is
+// offered whenever origin is configured, and never names an identity.
+func TestPushNoIdentity(t *testing.T) {
 	t.Parallel()
-	t.Run("Config.Identity is resolved by name and authenticates", func(t *testing.T) {
-		t.Parallel()
-		work := repo.Identity{Name: "alice-work", Email: "alice@work.example"}
-		r := pushRepo(t)
-		r.byName = work
-		c := config(r, &fakeFiles{})
-		c.Identity = "alice-work"
-		s := newService(t, c)
-
-		plan, err := s.PushPlan(t.Context())
-		require.NoError(t, err)
-		require.Equal(t, &work, plan.Identity)
-		require.True(t, plan.CanPush)
-
-		got, err := s.Push(t.Context(), editor.PushRequest{View: "feature"})
-		require.NoError(t, err)
-		require.Equal(t, work, got.Identity)
-		require.Equal(t, "alice-work", r.Pushes()[0].Identity)
-		require.Zero(t, countOps(r, "Whoami"))
-	})
-	t.Run("unset, Whoami's identity authenticates", func(t *testing.T) {
+	t.Run("push is offered with origin before any record", func(t *testing.T) {
 		t.Parallel()
 		r := pushRepo(t)
 		s := newService(t, config(r, &fakeFiles{}))
 
 		plan, err := s.PushPlan(t.Context())
 		require.NoError(t, err)
-		require.Equal(t, &alice, plan.Identity)
+		require.Nil(t, plan.Authors)
+		require.True(t, plan.CanPush)
 
 		got, err := s.Push(t.Context(), editor.PushRequest{View: "feature"})
 		require.NoError(t, err)
-		require.Equal(t, alice, got.Identity)
-		require.Equal(t, "alice", r.Pushes()[0].Identity)
-		require.Zero(t, countOps(r, "IdentityByName"))
+		require.Nil(t, got.Authors)
+		require.Len(t, r.Pushes(), 1)
+		require.Empty(t, r.Pushes()[0].Identity)
 	})
-	missing := map[string]func(r *fakeRepo, c *editor.Config){
-		"ErrNoIdentity from Whoami": func(r *fakeRepo, _ *editor.Config) {
-			r.whoamiErr = repo.ErrNoIdentity
-		},
-		"ErrIdentityNotFound from IdentityByName": func(r *fakeRepo, c *editor.Config) {
-			r.byNameErr = fmt.Errorf("identity: %w", repo.ErrIdentityNotFound)
-			c.Identity = "nobody"
-		},
-	}
-	for name, set := range missing {
-		t.Run(name+" is NoIdentity", func(t *testing.T) {
-			t.Parallel()
-			r := pushRepo(t)
-			c := config(r, &fakeFiles{})
-			set(r, &c)
-			s := newService(t, c)
-
-			plan, err := s.PushPlan(t.Context())
-			require.NoError(t, err)
-			require.Nil(t, plan.Identity)
-			require.NotNil(t, plan.Origin)
-			require.False(t, plan.CanPush)
-
-			_, err = s.Push(t.Context(), editor.PushRequest{View: "feature"})
-			ref := asRefusal(t, err)
-			require.Equal(t, editor.NoIdentity, ref.Reason)
-			require.Equal(t, noIdentityMessage, ref.Message)
-			require.Empty(t, r.Pushes())
-		})
-	}
-	t.Run("any other identity error is a failure", func(t *testing.T) {
+	t.Run("the request never carries an identity after a record either", func(t *testing.T) {
 		t.Parallel()
-		boom := &repo.Error{Op: "identity", Kind: repo.Internal, Exit: 1}
-		r := pushRepo(t)
-		r.byNameErr = fmt.Errorf("identity %q: %w", "alice-work", boom)
-		c := config(r, &fakeFiles{})
-		c.Identity = "alice-work"
-		s := newService(t, c)
+		r := pushRepo(t, entry("a.md", "modified", "M"))
+		r.onRecord = hashed("H")
+		s := newService(t, config(r, onDisk(t, map[string]string{"a.md": "text\n"})))
 
-		for _, run := range []func() error{
-			func() error { _, err := s.PushPlan(t.Context()); return err },
-			func() error { _, err := s.Push(t.Context(), editor.PushRequest{View: "feature"}); return err },
-		} {
-			err := run()
-			var ref *editor.Refusal
-			require.False(t, errors.As(err, &ref))
-			require.ErrorIs(t, err, boom)
-			require.NotContains(t, err.Error(), "alice-work")
-		}
-		require.Empty(t, r.Pushes())
+		_, err := s.Record(t.Context(), editor.RecordRequest{View: "feature", Message: "m", Paths: paths(t, "a.md")})
+		require.NoError(t, err)
+		got, err := s.Push(t.Context(), editor.PushRequest{View: "feature"})
+		require.NoError(t, err)
+		require.Equal(t, []repo.Author{alice}, got.Authors)
+		require.Len(t, r.Pushes(), 1)
+		require.Empty(t, r.Pushes()[0].Identity)
+		require.Len(t, r.Records(), 1)
+		require.Empty(t, r.Records()[0].Identity)
 	})
 }
 
@@ -331,7 +277,6 @@ func TestPushPlan(t *testing.T) {
 				main,
 				view("other", "", "O1", 1),
 			),
-			whoami:  alice,
 			remotes: []repo.Remote{remote(t, "upstream"), remote(t, "origin")},
 		}
 		c := config(r, &fakeFiles{})
@@ -360,7 +305,6 @@ func TestPushPlan(t *testing.T) {
 				{Name: "feature", Scope: "draft", Parent: "dev", Current: true, ChangeCount: 9, Push: editor.PushStateLocalOnly},
 			},
 			Unrecorded: 2,
-			Identity:   &alice,
 			Origin:     &origin,
 			CanPush:    true,
 		}, plan)
@@ -373,7 +317,7 @@ func TestPushPlan(t *testing.T) {
 			require.Equal(t, start.Add(c.CLITimeout), call.Deadline, call.Op)
 			require.ErrorIs(t, call.Err, context.Canceled, "%s's context derives from the request's", call.Op)
 		}
-		require.Equal(t, []string{"Status", "Views", "Whoami", "Remotes"}, ops)
+		require.Equal(t, []string{"Status", "Views", "Remotes"}, ops)
 		require.Empty(t, r.Pushes(), "PushPlan never pushes")
 
 		r.mu.Lock()
@@ -420,8 +364,8 @@ func TestPushAtomicRefusals(t *testing.T) {
 	}{
 		{repo.Diverged, editor.Diverged, ""},
 		{repo.RemoteRejected, editor.RemoteRejected, ""},
-		{repo.Auth, editor.Auth, "atomic.storage refused identity alice"},
-		{repo.IdentityMissing, editor.Auth, "atomic.storage refused identity alice"},
+		{repo.Auth, editor.Auth, "atomic.storage refused the sidecar's identity"},
+		{repo.IdentityMissing, editor.Auth, "atomic.storage refused the sidecar's identity"},
 		{repo.RemoteNotFound, editor.RemoteNotFound, ""},
 		{repo.Offline, editor.Offline, ""},
 		{repo.Timeout, editor.Offline, ""},
@@ -529,7 +473,7 @@ func TestPushViewsFailAfterPush(t *testing.T) {
 
 	got, err := s.Push(t.Context(), editor.PushRequest{View: "feature"})
 	require.NoError(t, err)
-	require.Equal(t, editor.Pushed{View: "feature", Identity: alice}, got)
+	require.Equal(t, editor.Pushed{View: "feature"}, got)
 	require.Len(t, r.Pushes(), 1)
 
 	r.setViews(list, nil)
@@ -566,12 +510,12 @@ func TestPushContext(t *testing.T) {
 			require.Equal(t, start.Add(c.PushTimeout), deadline)
 
 			calls := r.Calls()
-			require.Equal(t, []string{"Status", "Whoami", "Push", "Views"}, r.Ops())
-			for _, call := range []call{calls[0], calls[1], calls[3]} {
+			require.Equal(t, []string{"Status", "Push", "Views"}, r.Ops())
+			for _, call := range []call{calls[0], calls[2]} {
 				require.True(t, call.HasDeadline, call.Op)
 				require.Equal(t, start.Add(c.CLITimeout), call.Deadline, call.Op)
 			}
-			require.NoError(t, calls[3].Err, "the Views after the push runs under the lifetime")
+			require.NoError(t, calls[2].Err, "the Views after the push runs under the lifetime")
 		})
 	})
 	t.Run("the push ends at PushTimeout", func(t *testing.T) {
@@ -658,7 +602,7 @@ func TestPushBusy(t *testing.T) {
 				close(unblock)
 				require.NoError(t, <-first)
 				require.Len(t, r.Pushes(), 1)
-				require.Equal(t, []string{"Status", "Whoami", "Push", "Views"}, r.Ops())
+				require.Equal(t, []string{"Status", "Push", "Views"}, r.Ops())
 			})
 		})
 	}

@@ -21,7 +21,6 @@ const (
 	EmptyFile
 	ConflictMarkers
 	NothingToRecord
-	NoIdentity
 	InvalidViewName
 	ViewExists
 	ViewNotFound
@@ -58,8 +57,6 @@ func (r Reason) String() string {
 		return "ConflictMarkers"
 	case NothingToRecord:
 		return "NothingToRecord"
-	case NoIdentity:
-		return "NoIdentity"
 	case InvalidViewName:
 		return "InvalidViewName"
 	case ViewExists:

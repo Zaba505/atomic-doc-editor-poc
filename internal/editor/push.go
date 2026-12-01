@@ -17,24 +17,25 @@ type PushRequest struct{ View string }
 // PushPlan is what the push confirmation shows before anything leaves the
 // machine (§5.4, Push).
 type PushPlan struct {
-	View       string         // status.View
-	Chain      []ViewInfo     // View's chain, root first, each with Scope, Push and Unpushed
-	Unrecorded int            // len(status.Entries): what the changes panel lists
-	Identity   *repo.Identity // nil when no effective identity resolves
-	Origin     *repo.Remote   // nil when no remote is named origin
-	CanPush    bool           // Identity != nil && Origin != nil
+	View       string        // status.View
+	Chain      []ViewInfo    // View's chain, root first, each with Scope, Push and Unpushed
+	Unrecorded int           // len(status.Entries): what the changes panel lists
+	Authors    []repo.Author // the last recorded change's authors, or nil before the first record (sidecar design §4.6)
+	Origin     *repo.Remote  // nil when no remote is named origin
+	CanPush    bool          // Origin != nil
 }
 
 // Pushed is what a successful [Service.Push] did.
 type Pushed struct {
-	View     string
-	Identity repo.Identity // the effective identity that authenticated
-	Result   repo.PushResult
+	View    string
+	Authors []repo.Author // the last recorded change's authors, or nil before the first record (sidecar design §4.6)
+	Result  repo.PushResult
 }
 
 // The messages of the refusals Push gives. Only the Auth message is shown;
 // #25 renders the others' guidance itself (§7).
 const (
+	authMessage           = "atomic.storage refused the sidecar's identity"
 	divergedMessage       = "the remote has this view with a different scope or parent"
 	remoteRejectedMessage = "the remote refused the update"
 	remoteNotFoundMessage = "origin's project wasn't found"
@@ -42,12 +43,10 @@ const (
 	pushFailedMessage     = "atomic couldn't complete the push"
 )
 
-func authMessage(name string) string { return "atomic.storage refused identity " + name }
-
 // PushPlan returns what a push of the current view would send: the view's
 // chain, root first, with each view's scope and push state; how many entries
-// the changes panel lists, which aren't pushed; the effective identity; and
-// origin. It only reads: it never pushes and changes no baseline.
+// the changes panel lists, which aren't pushed; the authors of the last
+// change recorded in this run; and origin. It only reads: it never pushes and changes no baseline.
 //
 // Every read runs under ctx with CLITimeout.
 func (s *Service) PushPlan(ctx context.Context) (PushPlan, error) {
@@ -65,10 +64,6 @@ func (s *Service) PushPlan(ctx context.Context) (PushPlan, error) {
 	if err != nil {
 		return PushPlan{}, redact("push plan", "views", err)
 	}
-	id, err := s.effectiveIdentity(ctx)
-	if err != nil {
-		return PushPlan{}, redact("push plan", "identity", err)
-	}
 	origin, err := s.origin(ctx)
 	if err != nil {
 		return PushPlan{}, redact("push plan", "remotes", err)
@@ -77,9 +72,9 @@ func (s *Service) PushPlan(ctx context.Context) (PushPlan, error) {
 	plan := PushPlan{
 		View:       st.View,
 		Unrecorded: len(st.Entries),
-		Identity:   id,
+		Authors:    s.lastAuthors(),
 		Origin:     origin,
-		CanPush:    id != nil && origin != nil,
+		CanPush:    origin != nil,
 	}
 	for _, v := range chain(list, st.View) {
 		plan.Chain = append(plan.Chain, s.viewInfo(v, st.View))
@@ -104,11 +99,12 @@ func (s *Service) origin(base context.Context) (*repo.Remote, error) {
 	return nil, nil
 }
 
-// Push pushes req.View to origin as the effective identity, following §5.4
-// (Push). It holds the semaphore from before its first read until after the
-// push state is updated, so every other operation meanwhile is Busy. It
-// refuses, pushing nothing: a busy semaphore; a form from another view; and
-// no effective identity (D7). Unrecorded entries never block it (§5.3).
+// Push pushes req.View to origin, following §5.4 (Push). It sends no
+// identity: the sidecar pushes as its own (sidecar design SD4). It holds the
+// semaphore from before its first read until after the push state is
+// updated, so every other operation meanwhile is Busy. It refuses, pushing
+// nothing: a busy semaphore; and a form from another view. Unrecorded entries
+// never block it (§5.3).
 //
 // Its reads run under ctx with CLITimeout. The push runs under the service's
 // lifetime with PushTimeout, so that closing the tab never stops it (D13).
@@ -134,22 +130,13 @@ func (s *Service) Push(ctx context.Context, req PushRequest) (Pushed, error) {
 		return Pushed{}, err
 	}
 
-	id, err := s.effectiveIdentity(ctx)
-	if err != nil {
-		return Pushed{}, redact("push", "identity", err)
-	}
-	if id == nil {
-		return Pushed{}, &Refusal{Reason: NoIdentity, Message: noIdentityMessage}
-	}
-
 	res, err := s.runPush(repo.PushRequest{
 		Remote:         originRemote,
 		View:           req.View,
-		Identity:       id.Name,
 		RequestTimeout: s.cfg.RequestTimeout,
 	})
 	if err != nil {
-		return Pushed{}, s.pushError(err, st, id.Name)
+		return Pushed{}, s.pushError(err, st)
 	}
 
 	// The baselines are updated under the lifetime, so a closed tab can't
@@ -157,7 +144,7 @@ func (s *Service) Push(ctx context.Context, req PushRequest) (Pushed, error) {
 	if list, err := s.views(s.cfg.Lifetime); err == nil {
 		s.push.setBaselines(list, names(chain(list, req.View)))
 	}
-	return Pushed{View: req.View, Identity: *id, Result: res}, nil
+	return Pushed{View: req.View, Authors: s.lastAuthors(), Result: res}, nil
 }
 
 // runPush runs Repo.Push under context.WithTimeout(Lifetime, PushTimeout).
@@ -168,9 +155,8 @@ func (s *Service) runPush(req repo.PushRequest) (repo.PushResult, error) {
 }
 
 // pushError turns Repo.Push's error into what Push returns. st is the Status
-// Push read, for the refusal's Entries, and name the effective identity's
-// name, for the Auth message.
-func (s *Service) pushError(err error, st repo.Status, name string) error {
+// Push read, for the refusal's Entries.
+func (s *Service) pushError(err error, st repo.Status) error {
 	// Output atomic printed that the editor can't read is a failure, whatever
 	// Kind carries it.
 	var re *repo.Error
@@ -187,7 +173,7 @@ func (s *Service) pushError(err error, st repo.Status, name string) error {
 	case repo.RemoteRejected:
 		ref = refusal(RemoteRejected, remoteRejectedMessage)
 	case repo.Auth, repo.IdentityMissing:
-		ref = refusal(Auth, authMessage(name))
+		ref = refusal(Auth, authMessage)
 	case repo.RemoteNotFound:
 		ref = refusal(RemoteNotFound, remoteNotFoundMessage)
 	case repo.Offline, repo.Timeout:
