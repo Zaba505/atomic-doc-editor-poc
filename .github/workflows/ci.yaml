@@ -12,8 +12,10 @@ name: CI
 # Change all four copies together, in the same pull request, and keep the
 # commands in the same order in each.
 #
-# A third job, `images`, builds the Compose stack's images. It isn't part of
-# the verify list, and runs only when the images' inputs change.
+# Two more jobs build the Compose stack's images: `image-inputs` decides
+# whether the images' inputs changed, and `images` builds them only when they
+# did. Neither is part of the verify list, and neither is meant to be a
+# required check.
 #
 # The jobs' names, `verify` and `atomicd`, are the status checks a ruleset or
 # branch protection requires (`atomicd` once the owner adds it). Renaming one

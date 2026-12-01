@@ -13,18 +13,24 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 ARG ATOMIC_VERSION=0.22.1
+# The archives' SHA-256 sums, from the release's checksums-sha256.txt, pinned
+# here so that an archive replaced on the release, along with its checksums
+# file, still fails the build. Change them with ATOMIC_VERSION.
+ARG ATOMIC_SHA256_AMD64=859230daeb4e6c6558c78d7b87d721bc0a1ccc38c2dba83f179518d6ca17e34f
+ARG ATOMIC_SHA256_ARM64=069febed158694abf647d4a657fb98ace414393f60bad10fec84b19714eaffe0
 # Set by BuildKit to the architecture being built for.
 ARG TARGETARCH
 
 # The checksums file names each archive as ./<name>. Exactly one line must
-# match, and sha256sum fails the build on a mismatch. The whole archive then
-# goes into one directory on PATH, as Atomic's README says: the atomic binary
-# loads libatomic.so from beside itself.
+# match, it must hold the pinned sum, and sha256sum fails the build when the
+# archive doesn't match it. The whole archive then goes into one directory on
+# PATH, as Atomic's README says: the atomic binary loads libatomic.so from
+# beside itself.
 WORKDIR /download
 RUN set -eu; \
     case "$TARGETARCH" in \
-        amd64) triple=x86_64-unknown-linux-gnu ;; \
-        arm64) triple=aarch64-unknown-linux-gnu ;; \
+        amd64) triple=x86_64-unknown-linux-gnu; pinned=$ATOMIC_SHA256_AMD64 ;; \
+        arm64) triple=aarch64-unknown-linux-gnu; pinned=$ATOMIC_SHA256_ARM64 ;; \
         *) echo "atomic $ATOMIC_VERSION has no Linux release for the architecture '$TARGETARCH'" >&2; exit 1 ;; \
     esac; \
     archive="atomic-$triple.tar.gz"; \
@@ -33,6 +39,7 @@ RUN set -eu; \
     curl -fsSLO "$base/checksums-sha256.txt"; \
     grep -E "^[0-9a-f]{64}  \./$archive\$" checksums-sha256.txt > archive.sha256; \
     test "$(wc -l < archive.sha256)" -eq 1; \
+    test "$(cut -d' ' -f1 archive.sha256)" = "$pinned"; \
     sha256sum --check --strict archive.sha256; \
     mkdir -p /opt/atomic; \
     tar -xzf "$archive" -C /opt/atomic; \

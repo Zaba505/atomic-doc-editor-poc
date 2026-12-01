@@ -108,15 +108,28 @@ if [ -e "$path" ] || [ -L "$path" ]; then
 	rmdir "$path"
 fi
 
-out=$(mktemp)
-err=$(mktemp)
+# atomic's output is streamed through redact as it arrives, by one reader per
+# stream on a FIFO. A copy of stdout is kept for step 5.
+tmp=$(mktemp -d)
+out=$tmp/stdout
+mkfifo "$tmp/stdout.fifo" "$tmp/stderr.fifo"
 child=
+readers=
 
 # remove_partial removes what the clone left at the working copy's path.
 # Nothing else creates that path, because step 1 has just made sure it
 # didn't exist.
 remove_partial() {
 	rm -rf "$path"
+}
+
+# drain waits for the readers to pass on the last of atomic's output. They
+# finish when atomic, the only writer, closes the FIFOs.
+drain() {
+	for reader in $readers; do
+		wait "$reader" 2>/dev/null || :
+	done
+	readers=
 }
 
 # on_signal stops the clone, removes the partial working copy and exits with
@@ -129,8 +142,13 @@ on_signal() {
 		kill -TERM "$child" 2>/dev/null || :
 		wait "$child" 2>/dev/null || :
 	fi
+	# A reader still waiting for atomic to open its FIFO would wait forever.
+	for reader in $readers; do
+		kill -TERM "$reader" 2>/dev/null || :
+	done
+	drain
 	remove_partial
-	rm -f "$out" "$err"
+	rm -rf "$tmp"
 	printf 'clone: stopped by SIG%s; the partial clone at %s was removed\n' "$1" "$path" >&2
 	exit "$2"
 }
@@ -141,21 +159,23 @@ trap 'on_signal TERM 143' TERM
 printf 'clone: cloning view %s into %s\n' "$view" "$path"
 
 # 3. The clone itself.
+tee "$out" <"$tmp/stdout.fifo" | redact &
+readers="$!"
+redact <"$tmp/stderr.fifo" >&2 &
+readers="$readers $!"
 status=0
-atomic --no-color clone --view="$view" --timeout="$timeout" -- "$url" "$path" >"$out" 2>"$err" &
+atomic --no-color clone --view="$view" --timeout="$timeout" -- "$url" "$path" >"$tmp/stdout.fifo" 2>"$tmp/stderr.fifo" &
 child=$!
 wait "$child" || status=$?
 child=
-
-redact <"$out"
-redact <"$err" >&2
+drain
 
 # 4. A failed clone, including one that timed out, leaves nothing behind.
 # The traps stay until the clone is known to be good, so that a signal
 # arriving now still removes it.
 if [ "$status" -ne 0 ]; then
 	trap - HUP INT TERM
-	rm -f "$out" "$err"
+	rm -rf "$tmp"
 	remove_partial
 	fail "atomic clone exited with status $status; the partial clone at $path was removed"
 fi
@@ -164,27 +184,27 @@ fi
 # exited 0 (docs/design.md §3.7).
 if grep -q 'not found on remote' "$out"; then
 	trap - HUP INT TERM
-	rm -f "$out" "$err"
 	remove_partial
 	printf 'clone: the remote has no view named %s; the empty repository at %s was removed\n' "$view" "$path" >&2
 
 	# Listing a remote's views needs a repository to run in. It is a
-	# throwaway one, not the working copy.
-	scratch=$(mktemp -d)
-	views=$(mktemp)
-	if (cd "$scratch" && atomic --no-color init --no-vault >/dev/null 2>&1 &&
-		atomic --no-color view list --remote="$url" --json) >"$views" 2>/dev/null &&
-		jq -r '.views[].name' <"$views" >"$views.names" 2>/dev/null; then
+	# throwaway one, not the working copy. What went wrong is kept, so that
+	# a failed listing says why.
+	mkdir "$tmp/scratch"
+	if (cd "$tmp/scratch" && atomic --no-color init --no-vault >/dev/null &&
+		atomic --no-color view list --remote="$url" --json) >"$tmp/views.json" 2>"$tmp/views.err" &&
+		jq -r '.views[].name' <"$tmp/views.json" >"$tmp/views.names" 2>>"$tmp/views.err"; then
 		echo "clone: the remote's views are:" >&2
-		redact <"$views.names" | sed 's/^/  /' >&2
+		redact <"$tmp/views.names" | sed 's/^/  /' >&2
 		echo "clone: set DOCEDIT_VIEW to one of them" >&2
 	else
-		echo "clone: listing the remote's views failed too" >&2
+		echo "clone: listing the remote's views failed too:" >&2
+		redact <"$tmp/views.err" | sed 's/^/  /' >&2
 	fi
-	rm -rf "$scratch" "$views" "$views.names"
+	rm -rf "$tmp"
 	exit 1
 fi
 
 trap - HUP INT TERM
-rm -f "$out" "$err"
+rm -rf "$tmp"
 printf 'clone: cloned view %s into %s\n' "$view" "$path"
