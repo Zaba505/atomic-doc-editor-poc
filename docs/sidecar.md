@@ -249,7 +249,7 @@ method path, because tonic strips it before interceptors run [src]. For each req
 
 1. **Peer UID.** `UdsConnectInfo.peer_cred.uid()` must equal the sidecar's effective UID, else
    `PERMISSION_DENIED` [src]. Only the UID is compared: across containers the PID can read as 0
-   (UNVERIFIED; SC2 checks it).
+   (UNVERIFIED; SC13 is the first story to run the check across containers).
 2. **Allowlist.** The path must be in §3.3's table.
 3. **Contract version.** Every method except Health and GetCapabilities needs
    `x-atomic-contract-version: 2`, else `FAILED_PRECONDITION` with message
@@ -425,7 +425,7 @@ prefix into `repo.Error{Op, Kind, Code, Message}`. `Stages`, `Hint` and `Exit` s
 | dial failure, or gRPC `Unavailable` | `Unavailable` (new; replaces `CLIMissing`) |
 | `DeadlineExceeded` | `Timeout` |
 | `REPOSITORY_NOT_FOUND` | `NotRepository` |
-| `REPOSITORY` whose text mentions a lock | `Locked` (UNVERIFIED text; SC13) |
+| `REPOSITORY` whose text mentions a lock | `Locked` (UNVERIFIED text; no story produces a lock, so a different text shows as `Internal`) |
 | `CHANGE_REJECTED` "Nothing to record" | `NothingToRecord` |
 | `CHANGE_REJECTED` naming conflict markers | `ConflictMarkers` |
 | `VIEW_STALE` | `Stale` (new): the view changed outside the editor, shown as design.md §5.3's 409 |
@@ -434,6 +434,7 @@ prefix into `repo.Error{Op, Kind, Code, Message}`. `Stages`, `Hint` and `Exit` s
 | `INVALID_ARGUMENT` | `InvalidArgument` |
 | `REMOTE` | by the JSON after the prefix, `{"stage","variant","url","message"}` [src]: variant `authentication_failed` → `Auth`; stage `connect` → `Offline`; variant `conflict` → `Diverged`; stages `verify`, `verify-union`, `verify-patch` → `PushUnverified`; a `remote_error` whose message says not found → `RemoteNotFound`; otherwise `RemoteRejected` |
 | `NOT_FOUND` "remote 'origin' not found" | `RemoteNotConfigured` |
+| gRPC `Unauthenticated`: the sidecar's own push-credential check found no usable key (`auth_status` in `libatomic/src/local.rs`) [src] | `Auth` |
 | Record succeeded with `has_signature = false` | `Internal`, message "the sidecar recorded an unsigned change" |
 | the sidecar's own refusals (`PERMISSION_DENIED`, `FAILED_PRECONDITION` without a prefix) | `Internal`, with the message shown |
 | anything else | `Internal` |
@@ -508,8 +509,9 @@ path and `DOCEDIT_CLONE_TIMEOUT`:
      `atomic init --no-vault` directory, piped through `jq -r '.views[].name'`.
    - Exit non-zero.
 
-UNVERIFIED that the CLI never writes to `ATOMIC_CONFIG_DIR` during a clone; SC12 confirms it with
-the read-only mount, and falls back to a read-write mount for `clone` only if it must.
+UNVERIFIED that the CLI never writes to `ATOMIC_CONFIG_DIR` during a clone. SC15 confirms it against
+atomic.storage with the read-only mount; if the CLI must write, the fix is a read-write mount for
+`clone` only.
 
 ### 5.3 Volumes, users and mounts
 
@@ -524,7 +526,8 @@ the read-only mount, and falls back to a read-write mount for `clone` only if it
 - Every service sets `user: "${DOCEDIT_UID:?}:${DOCEDIT_GID:?}"` (SD13). The identity's
   `secret.key` is mode 0600 [src], so it must belong to that user.
 - With rootless Podman, container UIDs are remapped. `compose.podman.yaml` adds
-  `userns_mode: keep-id` to each service. UNVERIFIED; SC12 checks it.
+  `userns_mode: keep-id` to each service. UNVERIFIED; SC15 checks it on a Podman host, if the owner
+  has one.
 
 ### 5.4 Ports and the loopback rule
 
@@ -637,15 +640,17 @@ had to build or work around, because Atomic doesn't provide it.
     a throwaway identity.
   - It runs `go test -tags e2e ./...` in a container that shares the socket.
   - It needs Docker or Podman, and no network.
+  - The images CI job runs it after building the images.
 - **The verify list** changes as the stories land, in all four copies (CLAUDE.md), in this order:
-  1. SC1 adds
+  1. SC1 appends, at the end of the list,
      `cargo fmt --manifest-path atomicd/Cargo.toml --check`,
      `cargo clippy --manifest-path atomicd/Cargo.toml --locked --all-targets -- -D warnings` and
      `cargo test --manifest-path atomicd/Cargo.toml --locked`.
-  2. SC5 adds the generated-code check:
-     `go tool buf generate && git diff --exit-code -- internal/atomicpb`.
+  2. SC5 adds the generated-code check, first in the list:
+     `go tool buf generate && test -z "$(git status --porcelain -- internal/atomicpb)"`. It uses
+     `git status`, not `git diff`, so that a newly generated, untracked file also fails it.
   3. SC11 removes `go vet -tags interop ./...`.
-  4. SC13 adds `go vet -tags e2e ./...`.
+  4. SC13 adds `go vet -tags e2e ./...`, right after `go vet ./...`.
 - **CI:**
   - `verify` keeps running the Go commands.
   - A second job, `atomicd`, runs the Rust commands with a Rust build cache. The owner adds it as
@@ -681,7 +686,7 @@ filed.
 | SC1 | — | **atomicd**: create the crate and serve libatomic's handlers on a unix socket | — | L | Adds the Rust verify commands and the `atomicd` CI job |
 | SC2 | — | **atomicd**: check the caller, the method and the contract version on every call | SC1 | M |  |
 | SC3 | — | **atomicd**: sign every record with the sidecar's identity | SC1 | M |  |
-| SC4 | — | **atomicd**: push with credentials resolved inside the sidecar | SC1 | M |  |
+| SC4 | — | **atomicd**: push with credentials resolved inside the sidecar | SC1, SC2 | M | Builds on SC2's `HostSync` |
 | SC5 | — | **proto**: vendor atomic's 0.22.1 contract and generate the go client | — | M | Adds the generated-code check |
 | SC6 | — | **atomicrpc**: dial the sidecar and read status, views, remotes and the version | SC5 | L |  |
 | SC7 | — | **atomicrpc**: record and create and switch views | SC6 | M |  |
@@ -690,7 +695,7 @@ filed.
 | SC10 | — | **editor**: take the identity from recorded changes instead of whoami | SC7 | M |  |
 | SC11 | — | **app**: run the editor on the sidecar and remove the atomic cli adapter | SC8, SC9, SC10 | L | Removes the interop vet command |
 | SC12 | — | **compose**: build and run the clone job, the sidecar and the editor together | SC2, SC3, SC4, SC11 | L | Adds the image CI job |
-| SC13 | — | **e2e**: exercise the editor's operations against the real sidecar | SC12 | M | **Requires Docker**; adds the e2e vet command |
+| SC13 | — | **e2e**: exercise the editor's operations against the real sidecar | SC12 | M | **Requires Docker**; adds the e2e vet command and the e2e run in the images job |
 | SC14 | — | **docs**: explain how to run the stack with compose | SC12 | S | Also marks design.md §3 and §4.1 as superseded |
 | SC15 | — | **acceptance**: check the compose stack against a real atomic.storage project | SC13, SC14 | M | `manual`; replaces #35 |
 | SC16 | — | **discussion**: ask atomic to publish atomicd, with this poc as the reference | SC15 | S | `manual`; carries section 7 |
@@ -705,7 +710,7 @@ filed.
 | R2 | **Copied handler code** (§3.5, §3.6) drifts from upstream when the pin moves. | Each copy names its source function and commit; moving the pin means diffing them. Section 7 asks upstream to make the copies unnecessary. |
 | R3 | **Build time:** an uncached libatomic build takes minutes, in CI and in the backlog loop. | Cache the Rust build in CI (§9); keep image builds out of the verify list. |
 | R4 | **UIDs differ** between containers, for example under rootless Podman, or the host user doesn't own `~/.atomic`. | SD13 and `compose.podman.yaml`; SC15 checks a real host. |
-| R5 | **Concurrent CLI use:** a terminal running `atomic` against the same working copy while the sidecar runs. Atomic coordinates through kernel file locks, and expects waits or lock errors rather than corruption, but its own design assumes no concurrent daemon [src]. | Document "use the editor or the CLI, not both at once" (SC14). UNVERIFIED; SC13 runs one concurrent record to see. |
-| R6 | **The tracked check by Status** (§4.3) disagrees with design.md's `log`-based check for some path. | SC13 compares both on a real repository. |
+| R5 | **Concurrent CLI use:** a terminal running `atomic` against the same working copy while the sidecar runs. Atomic coordinates through kernel file locks, and expects waits or lock errors rather than corruption, but its own design assumes no concurrent daemon [src]. | Document "use the editor or the CLI, not both at once" (SC14). UNVERIFIED; SC15 runs one concurrent record to see. |
+| R6 | **The tracked check by Status** (§4.3) disagrees with design.md's `log`-based check for some path. | SC13 checks a tracked, a deleted, an untracked and an ignored file on a real repository. |
 | R7 | **Push over the sidecar behaves differently on atomic.storage** from the CLI the old design was checked against. | SC15. |
 | R8 | **design.md D6 is wrong** about signing (§3.5): the CLI-based editor on `main` records unsigned changes. | SC14 marks D6 as contradicted. The sidecar fixes it for this PoC; B1 reports it upstream. |
