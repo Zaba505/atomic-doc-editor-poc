@@ -344,6 +344,35 @@ func TestRecordSelectedOnly(t *testing.T) {
 	require.Equal(t, []string{"Stat", "Read", "Stat", "Read"}, f.Ops())
 }
 
+// TestRecordFence checks sidecar design SD15: the record carries, as
+// Expected, the State of the Status that Record read under its own semaphore
+// just before recording, and not that of an earlier read.
+func TestRecordFence(t *testing.T) {
+	t.Parallel()
+	withState := func(state string) repo.Status {
+		st := status("dev", entry("a.md", "modified", "M"))
+		st.State = state
+		return st
+	}
+	r := &fakeRepo{
+		statuses: []statusResult{
+			{st: withState("EARLIERSTATE")},
+			{st: withState("RECORDSTATE")},
+		},
+		whoami:   alice,
+		onRecord: hashed("H"),
+	}
+	s := newService(t, config(r, onDisk(t, map[string]string{"a.md": "a\n"})))
+
+	_, err := r.Status(t.Context()) // an earlier read, outside Record
+	require.NoError(t, err)
+	got, err := s.Record(t.Context(), editor.RecordRequest{View: "dev", Message: "m", Paths: paths(t, "a.md")})
+	require.NoError(t, err)
+	require.Equal(t, []repo.RecordRequest{{Identity: "alice", Message: "m", Paths: []string{"a.md"}, Expected: "RECORDSTATE"}}, r.Records())
+	require.Equal(t, editor.Recorded{Hash: "H", Message: "m", View: "dev", Identity: alice, Paths: paths(t, "a.md")}, got)
+	require.Equal(t, []string{"Status", "Status", "Whoami", "Record"}, r.Ops())
+}
+
 func TestRecordSelection(t *testing.T) {
 	t.Parallel()
 	t.Run("a repeated path is passed once, at its first position", func(t *testing.T) {

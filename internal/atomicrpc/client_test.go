@@ -122,6 +122,10 @@ func everyOperation(t *testing.T, ctx context.Context, c *atomicrpc.Client) {
 	require.NoError(t, err)
 	_, err = r.Remotes(ctx)
 	require.NoError(t, err)
+	_, err = r.Record(ctx, repo.RecordRequest{Message: "m", Paths: []string{"a.md"}})
+	require.NoError(t, err)
+	require.NoError(t, r.CreateView(ctx, "draft-2", "main"))
+	require.NoError(t, r.SwitchView(ctx, "draft-2"))
 }
 
 // answering is a fake that answers every operation the client makes.
@@ -136,9 +140,20 @@ func answering() fakes {
 		query: fakeQuery{status: func(context.Context, *atomicpb.StatusRequest) (*atomicpb.StatusResponse, error) {
 			return &atomicpb.StatusResponse{View: "main"}, nil
 		}},
-		views: fakeViews{list: func(context.Context, *atomicpb.ListViewsRequest) (*atomicpb.ListViewsResponse, error) {
-			return &atomicpb.ListViewsResponse{}, nil
+		mutation: fakeMutation{record: func(context.Context, *atomicpb.RecordRequest) (*atomicpb.RecordResponse, error) {
+			return &atomicpb.RecordResponse{Change: signedChange()}, nil
 		}},
+		views: fakeViews{
+			list: func(context.Context, *atomicpb.ListViewsRequest) (*atomicpb.ListViewsResponse, error) {
+				return &atomicpb.ListViewsResponse{}, nil
+			},
+			create: func(context.Context, *atomicpb.CreateViewRequest) (*atomicpb.CreateViewResponse, error) {
+				return &atomicpb.CreateViewResponse{}, nil
+			},
+			switchTo: func(context.Context, *atomicpb.SwitchViewRequest) (*atomicpb.SwitchViewResponse, error) {
+				return &atomicpb.SwitchViewResponse{}, nil
+			},
+		},
 		sync: fakeSync{remotes: func(context.Context, *atomicpb.ListRemotesRequest) (*atomicpb.ListRemotesResponse, error) {
 			return &atomicpb.ListRemotesResponse{}, nil
 		}},
@@ -154,6 +169,9 @@ func everyMethod() []string {
 		"/atomic.RepositoryQueryService/Status",
 		"/atomic.ViewService/ListViews",
 		"/atomic.SyncService/ListRemotes",
+		"/atomic.RepositoryMutationService/Record",
+		"/atomic.ViewService/CreateView",
+		"/atomic.ViewService/SwitchView",
 	}
 }
 

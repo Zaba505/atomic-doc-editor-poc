@@ -45,7 +45,8 @@ var changeHash = regexp.MustCompile(`^[A-Z2-7]{52}$`)
 // running nothing, a request with no paths or with an empty path, with no
 // identity, or whose message has no non-space character: without paths atomic
 // would record every tracked change (D3), and without an identity it would
-// sign as whoever it chose (D6, D7).
+// sign as whoever it chose (D6, D7). req.Expected is ignored: the CLI has no
+// fence to carry it.
 //
 // Each command holds the Repo's mutex for that command only, so another call
 // can run between the record and the lookup. Output that is not a record

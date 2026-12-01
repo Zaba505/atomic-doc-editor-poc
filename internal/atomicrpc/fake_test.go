@@ -90,9 +90,23 @@ func (f fakeQuery) Status(ctx context.Context, req *atomicpb.StatusRequest) (*at
 	return f.status(ctx, req)
 }
 
+type fakeMutation struct {
+	atomicpb.UnimplementedRepositoryMutationServiceServer
+	record func(context.Context, *atomicpb.RecordRequest) (*atomicpb.RecordResponse, error)
+}
+
+func (f fakeMutation) Record(ctx context.Context, req *atomicpb.RecordRequest) (*atomicpb.RecordResponse, error) {
+	if f.record == nil {
+		return nil, status.Error(codes.Unimplemented, "fake: Record")
+	}
+	return f.record(ctx, req)
+}
+
 type fakeViews struct {
 	atomicpb.UnimplementedViewServiceServer
-	list func(context.Context, *atomicpb.ListViewsRequest) (*atomicpb.ListViewsResponse, error)
+	list     func(context.Context, *atomicpb.ListViewsRequest) (*atomicpb.ListViewsResponse, error)
+	create   func(context.Context, *atomicpb.CreateViewRequest) (*atomicpb.CreateViewResponse, error)
+	switchTo func(context.Context, *atomicpb.SwitchViewRequest) (*atomicpb.SwitchViewResponse, error)
 }
 
 func (f fakeViews) ListViews(ctx context.Context, req *atomicpb.ListViewsRequest) (*atomicpb.ListViewsResponse, error) {
@@ -100,6 +114,20 @@ func (f fakeViews) ListViews(ctx context.Context, req *atomicpb.ListViewsRequest
 		return nil, status.Error(codes.Unimplemented, "fake: ListViews")
 	}
 	return f.list(ctx, req)
+}
+
+func (f fakeViews) CreateView(ctx context.Context, req *atomicpb.CreateViewRequest) (*atomicpb.CreateViewResponse, error) {
+	if f.create == nil {
+		return nil, status.Error(codes.Unimplemented, "fake: CreateView")
+	}
+	return f.create(ctx, req)
+}
+
+func (f fakeViews) SwitchView(ctx context.Context, req *atomicpb.SwitchViewRequest) (*atomicpb.SwitchViewResponse, error) {
+	if f.switchTo == nil {
+		return nil, status.Error(codes.Unimplemented, "fake: SwitchView")
+	}
+	return f.switchTo(ctx, req)
 }
 
 type fakeSync struct {
@@ -116,10 +144,11 @@ func (f fakeSync) ListRemotes(ctx context.Context, req *atomicpb.ListRemotesRequ
 
 // fakes is one fake sidecar: a server per service the client calls.
 type fakes struct {
-	daemon fakeDaemon
-	query  fakeQuery
-	views  fakeViews
-	sync   fakeSync
+	daemon   fakeDaemon
+	query    fakeQuery
+	mutation fakeMutation
+	views    fakeViews
+	sync     fakeSync
 }
 
 // sidecar is a running fake sidecar on a bufconn listener.
@@ -150,6 +179,7 @@ func serve(t *testing.T, f fakes) *sidecar {
 	srv := grpc.NewServer(grpc.UnaryInterceptor(observe))
 	atomicpb.RegisterDaemonServiceServer(srv, f.daemon)
 	atomicpb.RegisterRepositoryQueryServiceServer(srv, f.query)
+	atomicpb.RegisterRepositoryMutationServiceServer(srv, f.mutation)
 	atomicpb.RegisterViewServiceServer(srv, f.views)
 	atomicpb.RegisterSyncServiceServer(srv, f.sync)
 
