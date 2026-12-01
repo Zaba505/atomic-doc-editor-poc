@@ -35,3 +35,6 @@ go.work.sum
 
 # backlog plugin worktrees
 .claude/worktrees/
+
+# atomicd build output
+atomicd/target/

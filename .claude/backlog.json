@@ -12,7 +12,10 @@
     "go vet ./...",
     "go vet -tags interop ./...",
     "go test -race ./...",
-    "test -z \"$(gofmt -l .)\""
+    "test -z \"$(gofmt -l .)\"",
+    "cargo fmt --manifest-path atomicd/Cargo.toml --check",
+    "cargo clippy --manifest-path atomicd/Cargo.toml --locked --all-targets -- -D warnings",
+    "cargo test --manifest-path atomicd/Cargo.toml --locked"
   ],
   "merge": {
     "label": "auto-merge",
