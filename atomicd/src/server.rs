@@ -294,14 +294,16 @@ impl Sidecar {
         let query = RepositoryQueryServiceServer::new(HostQuery::new(state.clone()))
             .max_decoding_message_size(MAX_MESSAGE_BYTES)
             .max_encoding_message_size(MAX_MESSAGE_BYTES);
-        let mutation =
-            RepositoryMutationServiceServer::new(HostMutation::new(state.clone(), identity))
-                .max_decoding_message_size(MAX_MESSAGE_BYTES)
-                .max_encoding_message_size(MAX_MESSAGE_BYTES);
+        let mutation = RepositoryMutationServiceServer::new(HostMutation::new(
+            state.clone(),
+            identity.clone(),
+        ))
+        .max_decoding_message_size(MAX_MESSAGE_BYTES)
+        .max_encoding_message_size(MAX_MESSAGE_BYTES);
         let view = ViewServiceServer::new(HostView::new(state.clone()))
             .max_decoding_message_size(MAX_MESSAGE_BYTES)
             .max_encoding_message_size(MAX_MESSAGE_BYTES);
-        let sync = SyncServiceServer::new(HostSync::new(state))
+        let sync = SyncServiceServer::new(HostSync::new(state, identity))
             .max_decoding_message_size(MAX_MESSAGE_BYTES)
             .max_encoding_message_size(MAX_MESSAGE_BYTES);
 

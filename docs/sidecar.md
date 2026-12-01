@@ -298,7 +298,8 @@ author, not a signature. Section 7 lists it as a finding to report upstream.
 `HostSync` implements SyncService by wrapping `SyncImpl`:
 
 - **PushChanges:**
-  1. Refuse `auth_headers`, `remote_url`, a `remote` containing `://`, `insecure`, and `all`.
+  1. Refuse `auth_headers`, `remote_url`, a `remote` containing `://`, `insecure`, `all`, and
+     an `identity` other than the sidecar's (SD4), each with `PERMISSION_DENIED`.
   2. Resolve the remote's URL: the request's name, else the repository's default, else `origin`.
   3. Run `atomic_remote::auth::check_push_credentials` and `attach_identity` with the sidecar's
      identity.

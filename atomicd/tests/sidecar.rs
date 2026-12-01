@@ -19,6 +19,7 @@ use std::collections::HashMap;
 use std::ffi::OsString;
 use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use atomic_canonical::did::did_for_public_key;
 use atomic_core::change::signing::verify_change_signature;
@@ -34,6 +35,10 @@ use atomicd::health::{connect, healthcheck, HEALTHCHECK_TIMEOUT};
 use atomicd::mutation::{AUTHOR_REFUSED, IDENTITY_REFUSED};
 use atomicd::repository::REPOSITORY_REQUIRED;
 use atomicd::server::{self, StartError, SOCKET_MODE};
+use atomicd::sync::{
+    ALL_REFUSED, AUTH_HEADERS_REFUSED, INSECURE_REFUSED, REMOTE_IS_URL_REFUSED, REMOTE_URL_REFUSED,
+};
+use data_encoding::BASE64URL_NOPAD;
 use libatomic::daemon::services::MutationImpl;
 use libatomic::daemon::state::DaemonState;
 use libatomic::proto::daemon_service_client::DaemonServiceClient;
@@ -48,11 +53,13 @@ use libatomic::proto::{
     change_ref, expected_state, Author, ChangeIncludes, ChangeInfo, ChangeRef,
     CompactDatabaseRequest, ExpectedState, GetCapabilitiesRequest, GetChangeRequest, Hash,
     HealthRequest, ListRemotesRequest, ListViewsRequest, ManageRemotesRequest, OpenSandboxRequest,
-    PullChangesRequest, RecordRequest, RepositoryRef, ResolveRepositoryRequest, ServingStatus,
-    ShutdownRequest, StatusRequest,
+    PullChangesRequest, PushChangesRequest, PushChangesResponse, RecordRequest, RepositoryRef,
+    ResolveRepositoryRequest, ServingStatus, ShutdownRequest, StatusRequest,
 };
 use serial_test::serial;
 use tempfile::TempDir;
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 use tonic::metadata::MetadataValue;
@@ -1085,4 +1092,449 @@ async fn serve_refuses_an_identity_without_a_secret_key() {
         ..fixture.settings()
     };
     assert_identity_refused(&fixture, &settings, "'public-only'");
+}
+
+// Push (SD6, §3.6, §3.8): HostSync resolves the remote and the credentials
+// itself, as its own identity, and refuses any the caller brings. The remote
+// is a stub on 127.0.0.1 that answers every request 401; nothing here
+// contacts atomic.storage.
+
+/// An HTTP server on 127.0.0.1, on an ephemeral port, that records each
+/// request's `Authorization` header and answers 401.
+struct Stub {
+    port: u16,
+    authorizations: Arc<Mutex<Vec<Option<String>>>>,
+    task: JoinHandle<()>,
+}
+
+impl Stub {
+    async fn start() -> Stub {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let authorizations = Arc::new(Mutex::new(Vec::new()));
+        let recorded = authorizations.clone();
+        let task = tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                let recorded = recorded.clone();
+                tokio::spawn(async move {
+                    let _ = answer_unauthorized(stream, &recorded).await;
+                });
+            }
+        });
+        Stub {
+            port,
+            authorizations,
+            task,
+        }
+    }
+
+    /// A remote URL on this stub. Plain HTTP, so `insecure` isn't needed.
+    fn url(&self) -> String {
+        format!(
+            "http://127.0.0.1:{}/workspaces/w/projects/p/code",
+            self.port
+        )
+    }
+
+    /// The `Authorization` header of each request received so far, in order.
+    fn authorizations(&self) -> Vec<Option<String>> {
+        self.authorizations.lock().unwrap().clone()
+    }
+}
+
+impl Drop for Stub {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+/// Reads one HTTP/1.1 request from `stream`, records its `Authorization`
+/// header, and answers 401 and closes.
+async fn answer_unauthorized(
+    mut stream: TcpStream,
+    recorded: &Mutex<Vec<Option<String>>>,
+) -> std::io::Result<()> {
+    let (read, mut write) = stream.split();
+    let mut read = BufReader::new(read);
+    let mut line = String::new();
+    if read.read_line(&mut line).await? == 0 {
+        return Ok(());
+    }
+    let mut authorization = None;
+    let mut length = 0;
+    let mut chunked = false;
+    loop {
+        line.clear();
+        if read.read_line(&mut line).await? == 0 {
+            break;
+        }
+        let header = line.trim_end();
+        if header.is_empty() {
+            break;
+        }
+        if let Some((name, value)) = header.split_once(':') {
+            let value = value.trim();
+            if name.eq_ignore_ascii_case("authorization") {
+                authorization = Some(value.to_owned());
+            } else if name.eq_ignore_ascii_case("content-length") {
+                length = value.parse().unwrap();
+            } else if name.eq_ignore_ascii_case("transfer-encoding") {
+                chunked = value.eq_ignore_ascii_case("chunked");
+            }
+        }
+    }
+    recorded.lock().unwrap().push(authorization);
+    // Read the whole body before answering: closing with unread data would
+    // reset the connection, and the client would see that instead of the 401.
+    if chunked {
+        loop {
+            line.clear();
+            read.read_line(&mut line).await?;
+            let size = line.trim_end().split(';').next().unwrap_or_default();
+            let size = usize::from_str_radix(size, 16).unwrap();
+            if size == 0 {
+                // The trailer section, ending at a blank line.
+                loop {
+                    line.clear();
+                    if read.read_line(&mut line).await? == 0 || line.trim_end().is_empty() {
+                        break;
+                    }
+                }
+                break;
+            }
+            let mut chunk = vec![0; size + 2];
+            read.read_exact(&mut chunk).await?;
+        }
+    } else {
+        let mut body = vec![0; length];
+        read.read_exact(&mut body).await?;
+    }
+    write
+        .write_all(b"HTTP/1.1 401 Unauthorized\r\ncontent-length: 0\r\nconnection: close\r\n\r\n")
+        .await?;
+    write.shutdown().await
+}
+
+impl Fixture {
+    /// Configures a remote named `name` at `url`; with `default`, it becomes
+    /// the repository's default remote. Call it while no sidecar is serving.
+    fn add_remote(&self, name: &str, url: &str, default: bool) {
+        let repo = Repository::open(&self.repository).unwrap();
+        if default {
+            repo.add_remote_default(name, url).unwrap();
+        } else {
+            repo.add_remote(name, url).unwrap();
+        }
+    }
+}
+
+fn push_request(repository: &RepositoryRef) -> PushChangesRequest {
+    PushChangesRequest {
+        repository: Some(repository.clone()),
+        ..Default::default()
+    }
+}
+
+async fn push(
+    running: &Running,
+    request: PushChangesRequest,
+) -> Result<PushChangesResponse, tonic::Status> {
+    SyncServiceClient::new(running.channel.clone())
+        .push_changes(versioned(request))
+        .await
+        .map(|response| response.into_inner())
+}
+
+/// The bearer token of an `Authorization` header.
+fn bearer(authorization: &Option<String>) -> &str {
+    authorization
+        .as_deref()
+        .and_then(|value| value.strip_prefix("Bearer "))
+        .unwrap_or_else(|| panic!("not a bearer token: {authorization:?}"))
+}
+
+#[tokio::test]
+#[serial]
+async fn a_push_sends_a_token_signed_by_the_sidecars_identity() {
+    let fixture = Fixture::new();
+    let stub = Stub::start().await;
+    fixture.add_remote("origin", &stub.url(), false);
+    let running = fixture.start().await;
+    let repository = running.resolve(&fixture.repository).await.unwrap();
+
+    let status = push(&running, push_request(&repository)).await.unwrap_err();
+
+    // The stub's 401, reported in libatomic's REMOTE format (§4.4).
+    let json = status
+        .message()
+        .strip_prefix("atomic:REMOTE: ")
+        .unwrap_or_else(|| panic!("{}", status.message()));
+    let remote: serde_json::Value = serde_json::from_str(json).unwrap();
+    assert_eq!(remote["variant"], "authentication_failed", "{remote}");
+    assert_eq!(remote["url"], stub.url().as_str(), "{remote}");
+
+    let authorizations = stub.authorizations();
+    assert!(!authorizations.is_empty());
+    for authorization in &authorizations {
+        let token = bearer(authorization);
+        let segments: Vec<&str> = token.split('.').collect();
+        assert_eq!(segments.len(), 3, "{token}");
+        let header: serde_json::Value =
+            serde_json::from_slice(&BASE64URL_NOPAD.decode(segments[0].as_bytes()).unwrap())
+                .unwrap();
+        assert_eq!(header["alg"], "EdDSA", "{header}");
+        let signature: [u8; 64] = BASE64URL_NOPAD
+            .decode(segments[2].as_bytes())
+            .unwrap()
+            .try_into()
+            .unwrap();
+        let signed = format!("{}.{}", segments[0], segments[1]);
+        fixture
+            .identity
+            .public_key
+            .verify(signed.as_bytes(), &signature)
+            .unwrap();
+
+        // The credentials stay inside the sidecar.
+        assert!(!status.message().contains(token), "{}", status.message());
+        assert!(
+            !status.message().contains(segments[2]),
+            "{}",
+            status.message()
+        );
+    }
+    assert!(!status.message().contains("Bearer"), "{}", status.message());
+    // Nor anywhere else in the status: its details or its metadata.
+    let details = String::from_utf8_lossy(status.details()).into_owned();
+    let metadata = format!("{:?}", status.metadata());
+    for authorization in &authorizations {
+        let token = bearer(authorization);
+        assert!(!details.contains(token), "{details}");
+        assert!(!metadata.contains(token), "{metadata}");
+    }
+    assert!(!details.contains("Bearer"), "{details}");
+    assert!(!metadata.contains("Bearer"), "{metadata}");
+
+    running.stop().await;
+}
+
+/// The sidecar passes its own identity explicitly, so a push signs as the
+/// identity `--identity` names, never the store's default.
+#[tokio::test]
+#[serial]
+async fn a_push_signs_as_the_identity_the_sidecar_was_started_with() {
+    let fixture = Fixture::new();
+    let agent = add_identity(&fixture.config_dir, "agent", false);
+    let stub = Stub::start().await;
+    fixture.add_remote("origin", &stub.url(), false);
+    let settings = ServeSettings {
+        identity: Some("agent".into()),
+        ..fixture.settings()
+    };
+    let running = Running::start(&settings).await;
+    let repository = running.resolve(&fixture.repository).await.unwrap();
+
+    push(&running, push_request(&repository)).await.unwrap_err();
+
+    let authorizations = stub.authorizations();
+    assert!(!authorizations.is_empty());
+    for authorization in &authorizations {
+        let segments: Vec<&str> = bearer(authorization).split('.').collect();
+        let signature: [u8; 64] = BASE64URL_NOPAD
+            .decode(segments[2].as_bytes())
+            .unwrap()
+            .try_into()
+            .unwrap();
+        let signed = format!("{}.{}", segments[0], segments[1]);
+        agent
+            .public_key
+            .verify(signed.as_bytes(), &signature)
+            .unwrap();
+        assert!(fixture
+            .identity
+            .public_key
+            .verify(signed.as_bytes(), &signature)
+            .is_err());
+    }
+
+    running.stop().await;
+}
+
+#[tokio::test]
+#[serial]
+async fn a_push_goes_to_the_named_remote_else_the_default_remote() {
+    let fixture = Fixture::new();
+    let origin = Stub::start().await;
+    let primary = Stub::start().await;
+    fixture.add_remote("origin", &origin.url(), false);
+    fixture.add_remote("primary", &primary.url(), true);
+    let running = fixture.start().await;
+    let repository = running.resolve(&fixture.repository).await.unwrap();
+
+    // No name: the repository's default remote, which isn't origin here.
+    push(&running, push_request(&repository)).await.unwrap_err();
+    assert!(!primary.authorizations().is_empty());
+    assert!(origin.authorizations().is_empty());
+
+    let seen = primary.authorizations().len();
+    let request = PushChangesRequest {
+        remote: "origin".into(),
+        ..push_request(&repository)
+    };
+    push(&running, request).await.unwrap_err();
+    assert!(!origin.authorizations().is_empty());
+    assert_eq!(primary.authorizations().len(), seen);
+
+    running.stop().await;
+}
+
+#[tokio::test]
+#[serial]
+async fn a_push_to_a_remote_that_is_not_configured_is_not_found() {
+    let fixture = Fixture::new();
+    let running = fixture.start().await;
+    let repository = running.resolve(&fixture.repository).await.unwrap();
+
+    // No name and no remotes at all: origin.
+    let status = push(&running, push_request(&repository)).await.unwrap_err();
+    assert_eq!(status.code(), Code::NotFound);
+    assert_eq!(
+        status.message(),
+        "atomic:NOT_FOUND: remote 'origin' not found"
+    );
+
+    let request = PushChangesRequest {
+        remote: "ghost".into(),
+        ..push_request(&repository)
+    };
+    let status = push(&running, request).await.unwrap_err();
+    assert_eq!(status.code(), Code::NotFound);
+    assert_eq!(
+        status.message(),
+        "atomic:NOT_FOUND: remote 'ghost' not found"
+    );
+
+    running.stop().await;
+}
+
+#[tokio::test]
+#[serial]
+async fn a_push_that_brings_credentials_or_a_target_is_permission_denied_offline() {
+    let fixture = Fixture::new();
+    let stub = Stub::start().await;
+    fixture.add_remote("origin", &stub.url(), false);
+    let running = fixture.start().await;
+    let repository = running.resolve(&fixture.repository).await.unwrap();
+
+    let cases = [
+        (
+            PushChangesRequest {
+                auth_headers: HashMap::from([("Authorization".into(), "Bearer x".into())]),
+                ..push_request(&repository)
+            },
+            AUTH_HEADERS_REFUSED,
+        ),
+        (
+            PushChangesRequest {
+                remote_url: Some(stub.url()),
+                ..push_request(&repository)
+            },
+            REMOTE_URL_REFUSED,
+        ),
+        (
+            PushChangesRequest {
+                remote: stub.url(),
+                ..push_request(&repository)
+            },
+            REMOTE_IS_URL_REFUSED,
+        ),
+        (
+            PushChangesRequest {
+                insecure: true,
+                ..push_request(&repository)
+            },
+            INSECURE_REFUSED,
+        ),
+        (
+            PushChangesRequest {
+                all: true,
+                ..push_request(&repository)
+            },
+            ALL_REFUSED,
+        ),
+    ];
+    for (request, refused) in cases {
+        assert_refused(push(&running, request).await.unwrap_err(), refused);
+    }
+    assert!(
+        stub.authorizations().is_empty(),
+        "{:?}",
+        stub.authorizations()
+    );
+
+    // Naming the sidecar's own identity is not a refusal: the push goes out.
+    let request = PushChangesRequest {
+        identity: Some(SIDECAR_IDENTITY.into()),
+        ..push_request(&repository)
+    };
+    let status = push(&running, request).await.unwrap_err();
+    assert!(
+        status.message().starts_with("atomic:REMOTE: "),
+        "{}",
+        status.message()
+    );
+    assert!(!stub.authorizations().is_empty());
+
+    running.stop().await;
+}
+
+#[tokio::test]
+#[serial]
+async fn a_push_as_an_identity_without_a_secret_key_is_unauthenticated_offline() {
+    let fixture = Fixture::new();
+    let stub = Stub::start().await;
+    fixture.add_remote("origin", &stub.url(), false);
+    let running = fixture.start().await;
+    let repository = running.resolve(&fixture.repository).await.unwrap();
+
+    // The sidecar refuses to start without a secret key, so take it away
+    // after the start: the store now holds the identity public-only.
+    let mut store = IdentityStore::open(&fixture.config_dir.join("identities")).unwrap();
+    store.delete(&fixture.identity.id).unwrap();
+    store.save(&fixture.identity).unwrap();
+
+    let status = push(&running, push_request(&repository)).await.unwrap_err();
+    assert_eq!(status.code(), Code::Unauthenticated, "{}", status.message());
+    assert!(
+        stub.authorizations().is_empty(),
+        "{:?}",
+        stub.authorizations()
+    );
+
+    running.stop().await;
+}
+
+#[tokio::test]
+#[serial]
+async fn list_remotes_lists_the_configured_remotes() {
+    let fixture = Fixture::new();
+    fixture.add_remote("origin", "http://127.0.0.1:1/p", false);
+    let running = fixture.start().await;
+    let repository = running.resolve(&fixture.repository).await.unwrap();
+
+    let remotes = SyncServiceClient::new(running.channel.clone())
+        .list_remotes(versioned(ListRemotesRequest {
+            repository: Some(repository),
+        }))
+        .await
+        .unwrap()
+        .into_inner()
+        .remotes;
+    let remotes: Vec<_> = remotes
+        .iter()
+        .map(|remote| (remote.name.as_str(), remote.url.as_str()))
+        .collect();
+    assert_eq!(remotes, [("origin", "http://127.0.0.1:1/p")]);
+
+    running.stop().await;
 }
