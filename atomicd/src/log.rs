@@ -63,9 +63,9 @@ where
                     Ok(response.map(|inner| LoggedBody { inner, record }))
                 }
                 Err(error) => {
-                    // The connection failed rather than the call: there is no
-                    // gRPC code to report.
-                    record.log("transport error");
+                    // The service failed rather than answering: the client
+                    // sees no grpc-status, which gRPC reads as UNKNOWN.
+                    record.log(Code::Unknown, Some("the service failed before answering"));
                     Err(error)
                 }
             }
@@ -126,16 +126,20 @@ impl CallRecord {
     fn finish(&mut self) {
         // gRPC reads a response without a grpc-status as UNKNOWN.
         let code = self.code.unwrap_or(Code::Unknown);
-        self.log(code_name(code));
+        self.log(code, None);
     }
 
-    fn log(&mut self, code: &str) {
+    fn log(&mut self, code: Code, note: Option<&str>) {
         if self.logged {
             return;
         }
         self.logged = true;
         let duration_ms = self.started.elapsed().as_secs_f64() * 1000.0;
-        tracing::info!(method = %self.method, duration_ms, code, "call");
+        let code = code_name(code);
+        match note {
+            Some(note) => tracing::info!(method = %self.method, duration_ms, code, note, "call"),
+            None => tracing::info!(method = %self.method, duration_ms, code, "call"),
+        }
     }
 }
 
@@ -144,8 +148,9 @@ impl Drop for CallRecord {
         if self.code.is_some() {
             self.finish();
         } else {
-            // The client went away before the call answered.
-            self.log("cancelled before the response ended");
+            // The body was dropped before its trailers: the client went away,
+            // or the response stream failed.
+            self.log(Code::Cancelled, Some("the response ended early"));
         }
     }
 }
@@ -297,10 +302,8 @@ mod tests {
         drop(response);
 
         let text = captured.text();
-        assert!(
-            text.contains("code=\"cancelled before the response ended\""),
-            "{text}"
-        );
+        assert!(text.contains("code=\"CANCELLED\""), "{text}");
+        assert!(text.contains("note=\"the response ended early\""), "{text}");
         assert_eq!(text.lines().count(), 1, "{text}");
     }
 }

@@ -215,6 +215,14 @@ async fn resolve_repository_on_a_subdirectory_is_permission_denied() {
     let status = running.resolve(&subdirectory).await.unwrap_err();
     assert_eq!(status.code(), Code::PermissionDenied);
 
+    let listed = running
+        .daemon()
+        .list_repositories(ListRepositoriesRequest {})
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(listed.repositories.len(), 1);
+
     running.stop().await;
 }
 
@@ -406,6 +414,15 @@ async fn the_socket_is_mode_0660() {
     assert_eq!(mode & 0o777, SOCKET_MODE);
     assert_eq!(SOCKET_MODE, 0o660);
 
+    // The socket was bound in a private directory and renamed into place;
+    // that directory is gone.
+    let leftovers: Vec<_> = std::fs::read_dir(fixture.dir.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .filter(|name| name.to_string_lossy().starts_with(".atomicd-"))
+        .collect();
+    assert!(leftovers.is_empty(), "{leftovers:?}");
+
     running.stop().await;
 }
 
@@ -431,4 +448,26 @@ async fn healthcheck_passes_against_a_serving_sidecar() {
         .unwrap();
 
     running.stop().await;
+}
+
+/// A sidecar that starts while an old one is still stopping replaces the old
+/// one's socket. The old one, once it stops, leaves the new socket alone.
+#[tokio::test]
+#[serial]
+async fn shutdown_leaves_a_newer_sidecars_socket_alone() {
+    let fixture = Fixture::new();
+    let old = fixture.start().await;
+    let new = fixture.start().await;
+
+    old.stop().await;
+    assert!(
+        fixture.socket.exists(),
+        "the old sidecar removed the new socket"
+    );
+    healthcheck(&fixture.socket, HEALTHCHECK_TIMEOUT)
+        .await
+        .unwrap();
+
+    new.stop().await;
+    assert_no_socket(&fixture.socket);
 }

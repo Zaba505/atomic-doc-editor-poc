@@ -8,7 +8,7 @@
 use std::fmt;
 use std::future::Future;
 use std::io;
-use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -83,9 +83,39 @@ impl std::error::Error for StartError {}
 /// which is not serving yet.
 pub struct Sidecar {
     listener: UnixListener,
-    socket: PathBuf,
+    socket: OwnSocket,
     state: Arc<DaemonState>,
     root: PathBuf,
+}
+
+/// The socket file a sidecar bound, told apart from any later file at the
+/// same path by its device and inode. A sidecar that starts while an old one
+/// is still stopping replaces the old one's socket, and the old one must not
+/// then remove the new one's.
+#[derive(Debug, Clone)]
+pub struct OwnSocket {
+    path: PathBuf,
+    dev: u64,
+    ino: u64,
+}
+
+impl OwnSocket {
+    /// Where the socket is bound.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Removes the socket file, if the file at the path is still this one.
+    pub fn remove(&self) -> io::Result<()> {
+        match std::fs::symlink_metadata(&self.path) {
+            Ok(metadata) if metadata.dev() == self.dev && metadata.ino() == self.ino => {
+                std::fs::remove_file(&self.path)
+            }
+            Ok(_) => Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error),
+        }
+    }
 }
 
 /// Checks `settings.repository`, registers it, and binds `settings.socket`.
@@ -101,20 +131,65 @@ pub fn bind(settings: &ServeSettings) -> Result<Sidecar, StartError> {
     state.register(root.clone());
 
     clear_stale_socket(&settings.socket)?;
-    let listener = UnixListener::bind(&settings.socket).map_err(StartError::Socket)?;
-    let mode = std::fs::Permissions::from_mode(SOCKET_MODE);
-    if let Err(error) = std::fs::set_permissions(&settings.socket, mode) {
-        drop(listener);
-        let _ = std::fs::remove_file(&settings.socket);
-        return Err(StartError::Socket(error));
-    }
+    let (listener, socket) = bind_socket(&settings.socket).map_err(StartError::Socket)?;
 
     Ok(Sidecar {
         listener,
-        socket: settings.socket.clone(),
+        socket,
         state,
         root,
     })
+}
+
+/// Binds a socket at `socket` that is mode [`SOCKET_MODE`] from the moment it
+/// can be reached there.
+///
+/// Binding in place would leave the socket at the umask's mode, and taking
+/// connections into its backlog, until it is chmodded. So the socket is bound
+/// in a fresh directory beside `socket` that only this user can enter, given
+/// its mode there, and renamed into place.
+fn bind_socket(socket: &Path) -> io::Result<(UnixListener, OwnSocket)> {
+    let parent = socket
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    // In a container the sidecar is PID 1 on every start, so a directory left
+    // by a crash has this name; clear it rather than refuse to start.
+    let staging = parent.join(format!(".atomicd-{}", std::process::id()));
+    let staged = staging.join("s");
+    remove_if_present(std::fs::remove_file(&staged))?;
+    remove_if_present(std::fs::remove_dir(&staging))?;
+    std::fs::DirBuilder::new().mode(0o700).create(&staging)?;
+
+    let bound = UnixListener::bind(&staged).and_then(|listener| {
+        std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(SOCKET_MODE))?;
+        std::fs::rename(&staged, socket)?;
+        Ok(listener)
+    });
+    let _ = std::fs::remove_file(&staged);
+    let _ = std::fs::remove_dir(&staging);
+    let listener = bound?;
+
+    let metadata = match std::fs::symlink_metadata(socket) {
+        Ok(metadata) => metadata,
+        Err(error) => {
+            let _ = std::fs::remove_file(socket);
+            return Err(error);
+        }
+    };
+    let own = OwnSocket {
+        path: socket.to_path_buf(),
+        dev: metadata.dev(),
+        ino: metadata.ino(),
+    };
+    Ok((listener, own))
+}
+
+fn remove_if_present(result: io::Result<()>) -> io::Result<()> {
+    match result {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
+    }
 }
 
 /// Checks that `repository` is the canonical root of a working copy, and
@@ -157,7 +232,13 @@ fn clear_stale_socket(socket: &Path) -> Result<(), StartError> {
 impl Sidecar {
     /// Where the socket is bound.
     pub fn socket(&self) -> &Path {
-        &self.socket
+        self.socket.path()
+    }
+
+    /// The socket file this sidecar bound. [`Sidecar::serve`] removes it on
+    /// shutdown; a caller that abandons `serve` can remove it with this.
+    pub fn own_socket(&self) -> OwnSocket {
+        self.socket.clone()
     }
 
     /// The canonical root of the repository served.
@@ -212,10 +293,8 @@ impl Sidecar {
             .serve_with_incoming_shutdown(UnixListenerStream::new(listener), shutdown)
             .await;
 
-        match std::fs::remove_file(&socket) {
-            Ok(()) => {}
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => tracing::warn!(%error, "the socket file could not be removed"),
+        if let Err(error) = socket.remove() {
+            tracing::warn!(%error, "the socket file could not be removed");
         }
         result
     }

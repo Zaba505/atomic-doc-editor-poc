@@ -4,6 +4,11 @@
 //! request panics the handler. [`CatchPanicLayer`] catches that panic on the
 //! handler's future and answers with [`PANIC_MESSAGE`] instead, so the
 //! connection, and the process, carry on.
+//!
+//! The layer covers the future that produces the response, which is where a
+//! unary handler, and a streaming handler's setup, run. A panic later, while a
+//! server-streaming response's body is polled, is not caught here: the stream
+//! is reset instead, and the connection and the process still carry on.
 
 use std::future::Future;
 use std::panic::AssertUnwindSafe;

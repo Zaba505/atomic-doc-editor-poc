@@ -102,6 +102,16 @@ fn healthcheck_without_a_sidecar_exits_non_zero() {
 #[test]
 #[serial]
 fn serve_logs_calls_without_paths_and_exits_zero_on_sigterm() {
+    serve_then_stop_with("-TERM");
+}
+
+#[test]
+#[serial]
+fn serve_exits_zero_on_sigint() {
+    serve_then_stop_with("-INT");
+}
+
+fn serve_then_stop_with(signal: &str) {
     let fixture = Fixture::new();
     let (socket, repo) = (fixture.path("atomicd.sock"), fixture.path("repo"));
     let config_dir = fixture.config_dir();
@@ -130,7 +140,7 @@ fn serve_logs_calls_without_paths_and_exits_zero_on_sigterm() {
     assert!(healthy, "the sidecar never reported SERVING");
 
     let killed = Command::new("kill")
-        .args(["-TERM", &child.id().to_string()])
+        .args([signal, &child.id().to_string()])
         .status()
         .unwrap();
     assert!(killed.success());
