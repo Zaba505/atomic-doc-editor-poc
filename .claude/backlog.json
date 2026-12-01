@@ -8,6 +8,7 @@
     "style": "native"
   },
   "verify": [
+    "go tool buf generate && test -z \"$(git status --porcelain -- internal/atomicpb)\"",
     "go build ./...",
     "go vet ./...",
     "go vet -tags interop ./...",
