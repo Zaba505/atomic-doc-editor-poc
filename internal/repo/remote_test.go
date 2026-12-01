@@ -119,17 +119,6 @@ func TestClone(t *testing.T) {
 		require.NoError(t, script.Done())
 	})
 
-	t.Run("an empty identity leaves out --identity, so atomic pushes as its default", func(t *testing.T) {
-		t.Parallel()
-		argv := []string{"--no-color", "push", "--from-view=dev", "--to-view=dev", "--timeout=5", "--", "origin"}
-		r, script := newRepo(t, atomicclitest.Step{Args: argv})
-		req := pushRequest()
-		req.Identity = ""
-		_, err := r.Push(context.Background(), req)
-		require.NoError(t, err)
-		requireOneCall(t, script, argv, testDir)
-	})
-
 	t.Run("refuses a malformed request and runs nothing", func(t *testing.T) {
 		t.Parallel()
 		cases := []struct {

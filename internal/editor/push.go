@@ -46,7 +46,8 @@ const (
 // PushPlan returns what a push of the current view would send: the view's
 // chain, root first, with each view's scope and push state; how many entries
 // the changes panel lists, which aren't pushed; the authors of the last
-// change recorded in this run; and origin. It only reads: it never pushes and changes no baseline.
+// change recorded in this run; and origin. It only reads: it never pushes
+// and changes no baseline.
 //
 // Every read runs under ctx with CLITimeout.
 func (s *Service) PushPlan(ctx context.Context) (PushPlan, error) {

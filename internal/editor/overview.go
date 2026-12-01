@@ -205,9 +205,8 @@ func (s *Service) viewInfo(v repo.View, current string) ViewInfo {
 
 // Overview returns the current view, its chain of parents, the views and
 // their push state, and the authors of the last change recorded in this run.
-// Unless allViews is set, it
-// leaves out stashes and the clone's scaffold park, but never the current
-// view. It only reads.
+// Unless allViews is set, it leaves out stashes and the clone's scaffold park,
+// but never the current view. It only reads.
 func (s *Service) Overview(ctx context.Context, allViews bool) (Overview, error) {
 	release, err := s.acquire(ctx, "overview")
 	if err != nil {
