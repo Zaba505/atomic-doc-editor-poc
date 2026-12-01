@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use std::ffi::OsString;
 use std::process::ExitCode;
 
+use atomicd::check::effective_uid;
 use atomicd::config::{self, Command, ConfigError};
 use atomicd::health::{healthcheck, HEALTHCHECK_TIMEOUT};
 use atomicd::server;
@@ -64,7 +65,7 @@ fn main() -> ExitCode {
                 // The first signal drains calls in flight; a second one stops
                 // without waiting for them.
                 tokio::select! {
-                    result = sidecar.serve(nth_signal(signals.clone(), 1)) => match result {
+                    result = sidecar.serve(effective_uid(), nth_signal(signals.clone(), 1)) => match result {
                         Ok(()) => {
                             tracing::info!("stopped");
                             ExitCode::SUCCESS

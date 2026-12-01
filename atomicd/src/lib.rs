@@ -4,7 +4,8 @@
 //! libatomic owns the contract and every handler but carries no transport.
 //! This crate is that transport: it validates its settings, registers the one
 //! repository it serves, binds the socket and serves the generated tonic
-//! servers behind a logging layer and a panic layer.
+//! servers behind a logging layer, a layer of caller and contract checks, and
+//! a panic layer.
 //!
 //! Everything the binary takes from the process (its arguments, its
 //! environment, its shutdown signal) comes into this library as an argument,
@@ -12,12 +13,16 @@
 
 #![allow(clippy::result_large_err)]
 
+pub mod check;
 pub mod config;
 pub mod daemon;
 pub mod health;
 pub mod log;
 pub mod panic;
+pub mod repository;
 pub mod server;
+pub mod sync;
+pub mod view;
 
 /// The largest message, in bytes, any served service encodes or decodes:
 /// 64 MiB, the value `GetCapabilities` advertises.

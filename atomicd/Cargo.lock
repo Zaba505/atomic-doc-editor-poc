@@ -390,6 +390,7 @@ dependencies = [
  "http-body-util",
  "hyper-util",
  "libatomic",
+ "libc",
  "pin-project-lite",
  "prost",
  "serial_test",

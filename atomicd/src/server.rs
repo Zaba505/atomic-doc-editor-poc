@@ -14,8 +14,6 @@ use std::sync::Arc;
 
 use atomic_repository::Repository;
 use libatomic::daemon::services::{MutationImpl, QueryImpl};
-use libatomic::daemon::services_query::ViewImpl;
-use libatomic::daemon::services_sync::SyncImpl;
 use libatomic::daemon::state::DaemonState;
 use libatomic::proto::daemon_service_server::DaemonServiceServer;
 use libatomic::proto::repository_mutation_service_server::RepositoryMutationServiceServer;
@@ -26,10 +24,13 @@ use tokio::net::UnixListener;
 use tokio_stream::wrappers::UnixListenerStream;
 use tower::ServiceBuilder;
 
+use crate::check::CheckLayer;
 use crate::config::{ServeSettings, REPOSITORY_VAR, SOCKET_VAR};
 use crate::daemon::HostDaemon;
 use crate::log::LogLayer;
 use crate::panic::CatchPanicLayer;
+use crate::sync::HostSync;
+use crate::view::HostView;
 use crate::MAX_MESSAGE_BYTES;
 
 /// The socket file's mode once bound: the sidecar's user and group only.
@@ -248,7 +249,11 @@ impl Sidecar {
 
     /// Serves until `shutdown` completes, then stops accepting, lets in-flight
     /// calls finish and removes the socket file.
-    pub async fn serve<F>(self, shutdown: F) -> Result<(), tonic::transport::Error>
+    ///
+    /// Only a peer running as `own_uid` is served (docs/sidecar.md §3.4). The
+    /// program's edge passes the sidecar's own effective UID,
+    /// [`crate::check::effective_uid`].
+    pub async fn serve<F>(self, own_uid: u32, shutdown: F) -> Result<(), tonic::transport::Error>
     where
         F: Future<Output = ()>,
     {
@@ -272,19 +277,23 @@ impl Sidecar {
         })
         .max_decoding_message_size(MAX_MESSAGE_BYTES)
         .max_encoding_message_size(MAX_MESSAGE_BYTES);
-        let view = ViewServiceServer::new(ViewImpl {
-            state: state.clone(),
-        })
-        .max_decoding_message_size(MAX_MESSAGE_BYTES)
-        .max_encoding_message_size(MAX_MESSAGE_BYTES);
-        let sync = SyncServiceServer::new(SyncImpl { state })
+        let view = ViewServiceServer::new(HostView::new(state.clone()))
+            .max_decoding_message_size(MAX_MESSAGE_BYTES)
+            .max_encoding_message_size(MAX_MESSAGE_BYTES);
+        let sync = SyncServiceServer::new(HostSync::new(state))
             .max_decoding_message_size(MAX_MESSAGE_BYTES)
             .max_encoding_message_size(MAX_MESSAGE_BYTES);
 
         let result = tonic::transport::Server::builder()
-            // The log layer is outside the panic layer, so a panic is logged
-            // as the INTERNAL it became.
-            .layer(ServiceBuilder::new().layer(LogLayer).layer(CatchPanicLayer))
+            // The log layer is outermost, so a refusal and a panic are both
+            // logged as the code the caller got. The checks come before the
+            // panic layer and the router, so a refused call reaches neither.
+            .layer(
+                ServiceBuilder::new()
+                    .layer(LogLayer)
+                    .layer(CheckLayer::new(own_uid))
+                    .layer(CatchPanicLayer),
+            )
             .add_service(daemon)
             .add_service(query)
             .add_service(mutation)
