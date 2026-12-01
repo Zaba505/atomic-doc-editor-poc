@@ -1,7 +1,8 @@
 # atomic-doc-editor-poc: the sidecar design
 
 - **Status:** the design the sidecar stories are cut from. Nothing here is implemented yet.
-- **Date:** 2026-11-30.
+- **Date:** 2026-11-30. Amended 2026-12-01 with section 12, runtime setup, after the owner's
+  feedback from the manual acceptance run (#83).
 - **Targets:** libatomic and the `atomic` CLI 0.22.1 (rev `bf9893a`, tag `v0.22.1`), Rust 1.98.0,
   tonic 0.12, and the Go toolchain and humus versions in [`go.mod`](../go.mod).
 - **Relation to [docs/design.md](design.md):** this design replaces the atomic CLI adapter
@@ -10,8 +11,9 @@
   the hypermedia UI and the dirty model (§5), the session and request guards (§8.1), and the
   editor's gates (D2–D5, D8–D10, D13, D14, D17, D19, D20).
 - **Location:** this file is `docs/sidecar.md`. Stories cite it by section number and heading,
-  for example "docs/sidecar.md §3.5 Signing records". The numbering of sections 1 to 11 is
-  stable.
+  for example "docs/sidecar.md §3.5 Signing records". The numbering of sections 1 to 12 is
+  stable. Section 12 supersedes parts of sections 1 to 9; each superseded passage carries a note
+  that names the replacing subsection, and the text below the note stays as the record.
 
 **How the claims were established.** The statements about Atomic were established by reading
 Atomic's source at commit `bf9893adb57dccbaa8f7e14277e02d060d74bf53`, and by one experiment with
@@ -22,7 +24,8 @@ statement carries a provenance tag:
 |---|---|
 | **[src]** | Read in Atomic's source at the pinned commit. Paths are relative to the root of [atomicdotdev/atomic](https://github.com/atomicdotdev/atomic/tree/bf9893adb57dccbaa8f7e14277e02d060d74bf53). |
 | **[lab]** | A targeted experiment with atomic 0.22.1, run to settle one question. |
-| **[host]** | This repository's own code, or Go's, tonic's or Docker Compose's documented behaviour. |
+| **[host]** | This repository's own code, or Go's, tonic's or Docker Compose's documented behaviour, or podman-compose 1.6.0's source (`podman_compose.py`). |
+| **[owner]** | Reported by the owner from their own machine (Fedora, SELinux enforcing, Podman 5.8, podman-compose 1.6.0). |
 | **UNVERIFIED** | Not confirmed. Each one names the story (section 10) that confirms it. |
 
 ---
@@ -71,6 +74,8 @@ signing identity, and a socket between them that carries only the official contr
 - A Go client for the contract, generated from Atomic's own `.proto` files.
 - Moving the editor from the CLI adapter to the sidecar, with the same user-facing behaviour.
 - A Docker Compose stack that builds and runs the clone job, the sidecar and the editor.
+  (Section 12 removes the clone job: the stack is the sidecar and the editor, and the user picks
+  the project and view in the editor.)
 - Two manual checklists: acceptance against atomic.storage, and the upstream discussion.
 
 ### 1.4 Out of scope
@@ -101,6 +106,32 @@ signing identity, and a socket between them that carries only the official contr
 - **#35 and #36:** both are superseded. A new manual acceptance checklist replaces #35, and #36
   is closed as not planned once the CLI adapter is removed (answered "Supersede both").
 
+**Decisions after the manual acceptance run (#83).** The owner ran the stack against a real
+project and asked for three changes, quoted verbatim:
+
+- "It should just be a single compose invocation"
+- "the project should be selectable at runtime to setup from the user so they don't have to set a
+  url env var"
+- "the view should be selected instead of a default env var value"
+
+The owner then decided how (section 12 is the design):
+
+- **The setup lives in atomicd.** atomicd adds its own small setup service, beside libatomic's
+  handlers and outside libatomic's vendored contract, which has no clone RPC. It lists
+  workspaces, projects and a project's remote views, and clones a chosen project and view into
+  the working copy. The identity and credentials stay inside the sidecar; the editor never sees
+  them. atomicd starts with no working copy and serves only the setup calls, plus health, until a
+  clone succeeds; then it serves the repository handlers as before. An existing working copy on
+  restart skips setup.
+- **The picker uses lists**, chosen in order: workspace, then project, then view, all from
+  atomic.storage, as `atomic workspace list`, `atomic project list -w <ws> --format json` and
+  `atomic view list --remote` do. All three work on the owner's machine [owner].
+- **The goals:** a single Compose invocation, no `DOCEDIT_PROJECT_URL` and no default
+  `DOCEDIT_VIEW`. The user picks both in the editor at runtime.
+
+This reverses the clone decision above ("One-shot CLI container"): the one-shot job is what kept
+the stack from starting with one command under podman-compose (§12.9).
+
 ### 1.6 Decisions this design makes
 
 | # | Decision | Why |
@@ -120,6 +151,24 @@ signing identity, and a socket between them that carries only the official contr
 | SD13 | Every container runs as the host user's UID and GID, given as `DOCEDIT_UID` and `DOCEDIT_GID`. | The sidecar's caller check compares UIDs. Atomic's lock files are opened read-write, so a different UID gets EACCES [src]. Files in the working copy stay owned by the user. |
 | SD14 | The editor listens on the unspecified address inside its container only when `DOCEDIT_ALLOW_UNSPECIFIED_ADDR=true`, and Compose publishes the port on the host's `127.0.0.1` only, with the same number on both sides. | A container can't be reached on its own loopback. The session token (D19), the host check and the certificate's names are unchanged; the host check needs the published and listening ports to match. |
 | SD15 | Each Record carries an `expected` fence: the `view_merkle` the editor read from Status in the same critical section. | The handler checks the fence when it's present [src]. A view switched outside the editor then fails with `VIEW_STALE` instead of recording onto the wrong view. |
+| SD16 | **atomicd serves its own setup service**, `atomicd.setup.v1.SetupService`, defined in `atomicd/proto/` and never in `third_party/atomic/proto/`. It has five methods: GetSetupState, ListWorkspaces, ListProjects, ListRemoteViews and StartClone (§12.2). | There is no clone RPC and no listing RPC in Atomic's contract [src]. The vendored contract stays verbatim (SD9), so the sidecar's own calls live in their own package. Decided by the owner (§1.5). |
+| SD17 | **atomicd has three phases:** `UNCONFIGURED`, `CLONING` and `READY`. It starts `READY` when the working copy exists, and `UNCONFIGURED` when the path is missing or an empty directory. Before `READY`, only Health, GetCapabilities and the setup methods are served; every other allowlisted method gets `FAILED_PRECONDITION` (§12.3). | Decided by the owner (§1.5). The repository handlers need a registered repository (SD3), which only exists once a clone has succeeded. |
+| SD18 | **The caller never sends a URL.** It names a workspace slug, a project slug and a view name. atomicd builds every atomic.storage URL itself, from `$ATOMIC_CONFIG_DIR/config.toml`'s server profile, exactly as the CLI's `build_client_with_org` does (§12.4). | A credential the sidecar mints must never go to a host the caller chose (SD6). Slugs can't redirect a token; a URL can. |
+| SD19 | **atomicd clones with its own port of the CLI's clone**, `HostClone`: the atomic-api path of `atomic-cli/src/commands/clone/command.rs`, without the Git bootstrap, `--all-views`, `--download-only` and `--into-existing`. It refuses a view the remote doesn't list, so it never makes an empty view (§12.5). | `atomic-cli` has no library target [src], so its clone can't be called. The CLI is a separate crate, so everything its clone calls in Atomic's library crates is public; only the CLI's own helpers need copying [src]. The CLI's "view not found on remote — starting empty" path is what silently made an empty `dev` view [owner]. |
+| SD20 | **The working copy stays at a path fixed by configuration**, `ATOMICD_REPOSITORY` in atomicd and `DOCEDIT_WORKDIR` in the editor, both `/workspace/${DOCEDIT_WORKCOPY:-project}`. The user picks what goes there, never where (§12.7). | The two containers must agree on the path without talking about it (SD12), and "an existing working copy skips setup" needs one place to look. |
+| SD21 | **The editor starts before setup.** It serves the setup pages until the sidecar reports `READY`, then verifies the working copy and switches to the editor, without a restart (§12.8). | The editor is the only UI. The link with the session token is printed once, at start, so the editor can't wait for setup before listening. |
+| SD22 | **Compose runs two long-running services and no one-shot job.** `clone`, `DOCEDIT_PROJECT_URL` and `DOCEDIT_VIEW` are removed (§12.9). | podman-compose gives a service `--requires` on every service it depends on, transitively [host]. A one-shot dependency leaves the editor in `Created` with "internal libpod error" [owner]. |
+
+**Earlier decisions that section 12 changes.** Their rows above stay as the record:
+
+- **SD3** still holds once the sidecar is `READY`. Before that no repository is registered, and
+  ResolveRepository is refused like every other repository method (SD17).
+- **SD4** still holds, and now covers setup too: the listings and the clone authenticate as the
+  sidecar's identity, and nothing else.
+- **SD11** is superseded by SD16 to SD19 and SD22: there is no clone job, and the editor still
+  never clones; it asks the sidecar to.
+- **SD12** still holds for the path. Its reason changes: atomicd clones into an existing empty
+  directory itself (§12.7), so the working copy no longer has to be removable.
 
 ---
 
@@ -155,6 +204,10 @@ signing identity, and a socket between them that carries only the official contr
 
 The editor never sees the identity directory, and has no Atomic binary and no Atomic library.
 
+> **Superseded in part by §12.** There is no `clone` container. `atomicd` also serves its own
+> setup service, and clones the project the user picks in the editor. Only `atomicd` mounts
+> `/atomic-config`.
+
 ### 2.2 Repository layout
 
 | Path | What it holds |
@@ -164,7 +217,10 @@ The editor never sees the identity directory, and has no Atomic binary and no At
 | `buf.yaml`, `buf.gen.yaml` | Code generation for the Go client. |
 | `internal/atomicpb/` | Generated Go types and gRPC clients. Never edited by hand. |
 | `internal/atomicrpc/` | The Go client: dialing, per-call metadata, the operations behind `editor.Repo` and `bootstrap`, and error decoding. |
-| `deploy/clone/` | The clone job's `Dockerfile` and `clone.sh`. |
+| `deploy/clone/` | The clone job's `Dockerfile` and `clone.sh`. Section 12 removes `clone.sh` and renames the directory `deploy/atomic-cli/`: the release CLI image stays only as the end-to-end variant's init job (§12.9). |
+| `atomicd/proto/` | The sidecar's own setup service, `atomicd/setup/v1/setup.proto` (§12.2). |
+| `internal/atomicpb/setuppb/` | Generated Go types and client for the setup service. Never edited by hand. |
+| `internal/setup/` | The setup vocabulary: workspaces, projects, remote views, the sidecar's phase and its errors (§12.8). |
 | `Dockerfile` | The editor's image. |
 | `compose.yaml`, `compose.e2e.yaml`, `deploy/compose.env.example` | The stack, its end-to-end variant, and an example `.env`. |
 
@@ -180,6 +236,10 @@ The editor never sees the identity directory, and has no Atomic binary and no At
 | `internal/web` | Shows the identity from the recorded change instead of from `whoami` (§4.6). |
 | `internal/app` | Settings change (section 6). `Host.Programs` is replaced by `Host.Sockets`, an `atomicrpc.Dialer`. |
 | `internal/workspace`, `internal/selfsigned` | Unchanged. |
+
+Section 12 changes the module again: a new `internal/setup`, the setup calls in
+`internal/atomicrpc`, setup pages in `internal/web`, and two startup modes in `internal/app`
+(§12.8).
 
 ---
 
@@ -215,6 +275,11 @@ atomicd healthcheck --socket <path>
 - Logs go to stderr through a `tracing` subscriber the sidecar installs. libatomic logs through
   `tracing`, and `ATOMIC_LOG` only affects the CLI [src].
 
+> **Changed by §12.3.** `--repository` names where the working copy is or will be. It must be
+> absolute and its parent must exist. A missing path, or an empty directory, starts the sidecar
+> `UNCONFIGURED` instead of stopping it. A new `--clone-timeout <seconds>` (`ATOMICD_CLONE_TIMEOUT`,
+> default 900) bounds a clone.
+
 ### 3.3 Services served, and the method allowlist
 
 The sidecar registers the generated servers for DaemonService (`DaemonImpl`),
@@ -242,6 +307,11 @@ Only these methods are allowed. Everything else gets `PERMISSION_DENIED` before 
 `Shutdown`, `CompactDatabase`, `ManageRemotes`, every SandboxService method and everything else
 stay denied. The allowlist is a constant in the sidecar, not a setting.
 
+> **Extended by §12.2.** The allowlist also holds the five setup methods,
+> `/atomicd.setup.v1.SetupService/GetSetupState`, `…/ListWorkspaces`, `…/ListProjects`,
+> `…/ListRemoteViews` and `…/StartClone`. Before the sidecar is `READY`, only Health,
+> GetCapabilities and those five are served (§3.4, check 6).
+
 ### 3.4 Caller and contract checks
 
 A tower layer wraps the router (`Server::builder().layer(…)`). An interceptor can't see the
@@ -261,6 +331,10 @@ method path, because tonic strips it before interceptors run [src]. For each req
    caller [src], and this sidecar has no other kind.
 5. **Missing repository.** Wrappers around ViewImpl and SyncImpl return `INVALID_ARGUMENT` when
    `repository` is unset, before the handler can `unwrap()` it (SD2).
+6. **Phase (added by §12.3).** Until the sidecar is `READY`, every allowlisted method except
+   Health, GetCapabilities and the setup methods gets `FAILED_PRECONDITION` with the message
+   `atomicd:NOT_CONFIGURED: …`. The check runs after the allowlist and the contract version, so a
+   denied method is still `PERMISSION_DENIED` in every phase.
 
 ### 3.5 Signing records
 
@@ -334,6 +408,12 @@ same repository would have two separate gates in one process [src].
 - **Concurrency:** libatomic serialises every call on one repository behind a per-repository
   mutex, and PushChanges holds it for all of its network I/O [src]. The editor's semaphore and
   `LockWait` (design.md D14) still apply on top.
+
+> **Superseded in part by §12.3.** Startup step 4 becomes "inspect the working copy's path": a
+> working copy is registered and the sidecar starts `READY`; a missing path or an empty directory
+> starts it `UNCONFIGURED`; a path left by an interrupted clone is removed first. Shutdown also
+> cancels a clone in progress. The identity is still loaded at step 3, and a missing identity
+> still stops the sidecar.
 
 ### 3.8 Testing
 
@@ -445,6 +525,11 @@ The UI shows `Message` HTML-escaped, as design.md D16 does. Logs never contain i
 
 ### 4.5 Startup verification
 
+> **Changed by §12.8.** `DOCEDIT_PROJECT_URL` is gone. Verification runs when the sidecar is
+> `READY`, at startup or after setup. Step 3 requires an `origin` that `repo.ParseRemoteURL`
+> accepts, and that URL is the project the editor shows. Step 2 also requires that `DOCEDIT_WORKDIR`
+> is the sidecar's working copy (GetSetupState's `working_copy`).
+
 Startup no longer clones (SD11). `bootstrap.Verify` replaces `bootstrap.EnsureWorkingCopy`:
 
 1. **Version:** GetCapabilities. When `implementation_version` isn't `0.22.x` or
@@ -471,6 +556,10 @@ D20) until the first push in that run.
 ---
 
 ## 5. Compose
+
+> **Superseded in part by §12.9.** The `clone` service and §5.2 are gone; `atomicd` starts
+> first and the editor after it is healthy. §5.3 to §5.5 still hold, except that `/atomic-config`
+> is mounted in `atomicd` only, and the clone image is now the end-to-end variant's init image.
 
 ### 5.1 Services and order
 
@@ -557,6 +646,11 @@ atomic.storage with the read-only mount; if the CLI must write, the fix is a rea
 
 ## 6. Configuration
 
+> **Changed by §12.9.** `DOCEDIT_PROJECT_URL` and `DOCEDIT_VIEW` are removed from the `.env` file
+> and from every service. `DOCEDIT_CLONE_TIMEOUT` becomes atomicd's `ATOMICD_CLONE_TIMEOUT`
+> (default 900). The editor gains `DOCEDIT_SIDECAR_WAIT` (default 60 s). The tables below are the
+> record of the clone-job design.
+
 **The `.env` file Compose reads** (`deploy/compose.env.example` documents each value):
 
 | Variable | Used by | Meaning |
@@ -595,8 +689,8 @@ had to build or work around, because Atomic doesn't provide it.
 | # | Gap | Workaround here |
 |---|---|---|
 | W1 | No published `atomicd`, container image or transport crate. | Build our own host from libatomic at a git `rev` (SD1). libatomic isn't on crates.io; its handler API isn't promised stable; the lockfile is seeded by hand. |
-| W2 | No Clone RPC. | A one-shot container running the release CLI (§5.2). |
-| W3 | No RPC lists a remote's views. | The clone job runs `atomic view list --remote` (§5.2). |
+| W2 | No Clone RPC. | Was: a one-shot container running the release CLI (§5.2). Now: atomicd's own setup service, with a port of the CLI's clone (§12.5). |
+| W3 | No RPC lists a remote's views. ListViews can't: its `RepositoryRef.authority` must be `"local"`, and it needs a registered repository (`DaemonState::resolve`) [src]. | Was: the clone job ran `atomic view list --remote` (§5.2). Now: atomicd calls `HttpRemote::list_view_refs` itself (§12.4). |
 | W4 | No identity RPC (whoami, show). | The sidecar owns the identity; clients learn it from recorded changes (SD4, §4.6). |
 | W5 | The Record handler never signs; with it, the default `atomic record --identity` records unsigned changes without a warning. | The sidecar's own Record handler: about 250 lines copied from libatomic, including crate-private helpers, plus signing (§3.5). |
 | W6 | Over a socket, push needs client-minted EdDSA JWTs; only the in-process `LocalService` resolves credentials, in private functions. | About 70 lines copied from `LocalService` into `HostSync` (§3.6). |
@@ -610,6 +704,8 @@ had to build or work around, because Atomic doesn't provide it.
 | W14 | The protos have no `go_package`, and there are no Go bindings. | Vendor and generate with managed mode (SD9). |
 | W15 | The contract says Record's `expected`, Push's `expected` and CreateView's `base_snapshot` are required, but the handlers ignore all three (Record checks `expected` only when present). | The editor sends Record's fence itself (SD15); the other two are documented as unchecked. |
 | W16 | `GetChange` leaves `signatures` empty, even with `includes.signatures = true`; only `has_signature` says a change is signed. | The sidecar's tests read the signature from the change itself, which `includes.metadata` returns as `change_bundle` (§3.8). |
+| W17 | No RPC lists workspaces or projects. The management client, `StorageClient`, is public in `atomic-remote`, but resolving which server, org and identity to use (`build_client_with_org`) lives only in the CLI [src]. | atomicd repeats the CLI's resolution, about 60 lines, over `atomic-config` and `atomic-remote` (§12.4). |
+| W18 | The CLI's clone is about 1,400 lines in a binary-only crate, and its library pieces aren't composed anywhere else; when the requested view is missing it makes an empty view and succeeds. | atomicd ports the atomic-api path, and refuses a view the remote doesn't list (§12.5). |
 
 **Findings to report as issues upstream**, separately from the discussion:
 
@@ -622,6 +718,9 @@ had to build or work around, because Atomic doesn't provide it.
 ---
 
 ## 8. Security
+
+> **Extended by §12.10** for the setup service: the same socket boundary, the caller never sends a
+> URL, and every message is redacted.
 
 - **The socket is the boundary:**
   - It lives on a named volume that only `atomicd` and `editor` mount, with mode 0660.
@@ -666,6 +765,8 @@ had to build or work around, because Atomic doesn't provide it.
   - A third job builds the three images on pull requests that touch `atomicd/`, `deploy/`,
     `Dockerfile` or `compose*.yaml`. It isn't part of the verify list: an uncached libatomic
     build takes minutes.
+- **Runtime setup** adds its own tests (§12.11) and an end-to-end variant with no working copy
+  (SC24). It changes the verify list only if SC20 needs a second generated-code path (§12.2).
 
 ---
 
@@ -707,6 +808,21 @@ section gives only the order and the dependencies.
 | SC15 | [#83](https://github.com/Zaba505/atomic-doc-editor-poc/issues/83) | **acceptance**: check the compose stack against a real atomic.storage project | SC13, SC14 | M | `manual`; replaces #35 |
 | SC16 | [#84](https://github.com/Zaba505/atomic-doc-editor-poc/issues/84) | **discussion**: ask atomic to publish atomicd, with this poc as the reference | SC15 | S | `manual`; carries section 7 |
 
+**Runtime setup (section 12)** adds eight stories, SC17 to SC24. Each is also blocked by SC13
+(#81), which was in flight when they were planned. SC14 (#82) is now blocked by SC23 too, so the
+README describes the single-invocation flow, and SC15 (#83) re-checks the stack after both.
+
+| Key | Issue | Story | Blocked by | Size | Notes |
+|---|---|---|---|---|---|
+| SC17 | @@SC17@@ | **atomicd**: serve a setup service that lists workspaces, projects and remote views | SC13 | L | Adds `atomicd/proto/` and `build.rs` |
+| SC18 | @@SC18@@ | **atomicd**: start without a working copy and serve only setup until one exists | SC13, SC17 | M | Phases, the phase check, the marker; a `Cloner` seam that SC19 fills |
+| SC19 | @@SC19@@ | **atomicd**: clone the chosen project and view into the working copy | SC13, SC18 | L | The CLI clone port; the `/code` stub |
+| SC20 | @@SC20@@ | **atomicrpc**: generate the go client for the setup service and call it | SC13, SC17 | M | `internal/atomicpb/setuppb`, `internal/setup` |
+| SC21 | @@SC21@@ | **web**: pick the workspace, project and view on a setup page | SC13, SC20 | L |  |
+| SC22 | @@SC22@@ | **app**: start the editor before setup and switch to editing once the working copy is ready | SC13, SC21 | M | Removes `DOCEDIT_PROJECT_URL` |
+| SC23 | @@SC23@@ | **compose**: start the sidecar and the editor with one compose invocation and no project settings | SC13, SC19, SC22 | M | **Requires Docker or Podman**; removes the clone job |
+| SC24 | @@SC24@@ | **e2e**: exercise the setup service against the real sidecar with no working copy | SC13, SC23 | M | **Requires Docker** |
+
 ---
 
 ## 11. Risks and open questions
@@ -721,3 +837,545 @@ section gives only the order and the dependencies.
 | R6 | **The tracked check by Status** (§4.3) disagrees with design.md's `log`-based check for some path. | SC13 checks a tracked, a deleted, an untracked and an ignored file on a real repository. |
 | R7 | **Push over the sidecar behaves differently on atomic.storage** from the CLI the old design was checked against. | SC15. |
 | R8 | **design.md D6 is wrong** about signing (§3.5): the CLI-based editor on `main` records unsigned changes. | SC14 marks D6 as contradicted. The sidecar fixes it for this PoC; B1 reports it upstream. |
+| R9 | **The clone port** (§12.5) drifts from the CLI's clone when the pin moves, or behaves differently from it on atomic.storage. | Its header names the upstream file and commit, as the Record copy does (R2). SC19 tests it against a stub; SC15 (#83) runs it against atomic.storage. Section 7 (W18) asks upstream for a clone in the contract. |
+| R10 | **The scaffold view:** `Repository::init` makes a shared root view (`dev`), and a remote view of the same name with another scope or parent fails to apply unless the scaffold goes first [src]. | The port keeps the CLI's `reconcile_scaffold_view` and `remove_park_view`. SC19 tests a remote `dev` draft, and a remote with only `main`, which must leave no local `dev` view. |
+| R11 | **A single `up` still fails under podman-compose** for a reason this design didn't see, for example the health condition or the named socket volume. | §12.9 relies on podman-compose's own source [host], and the editor waits for the sidecar itself (`DOCEDIT_SIDECAR_WAIT`). UNVERIFIED on the owner's machine; SC23 runs the single invocation on a Podman host, and SC15 (#83) checks it again. |
+| R12 | **The server profile** in the owner's `config.toml` isn't what §12.4 assumes: no `default_org`, a `single_tenant` server, or a profile bound to another identity. | The resolution is the CLI's own [src], and `atomic workspace list` works on the owner's machine [owner]. A profile bound to another identity is refused with a message that names both (§12.4). |
+| R13 | **Listing and cloning need the network** inside the sidecar's container, which until now only pushed. | Nothing in the stack limits egress today. SC23 lists workspaces from inside the container on a real host. |
+
+**Open questions for the owner:**
+
+- **Q1. An empty project.** A project with no views on atomic.storage can't be cloned, because
+  there is nothing to clone (§12.8). Should setup instead offer to start an empty working copy
+  with a new view, and push it later? This design says no: the PoC proves the sidecar, not
+  project creation.
+- **Q2. More than one org or server profile.** Setup lists the workspaces of the default org on
+  the default server profile only, as the CLI does without `--org` or `--server` (§12.4). Should
+  the picker start with the org instead?
+- **Q3. Changing the project later.** `READY` is final until the stack stops (§12.3); switching
+  projects means removing the working copy. Is that enough for the PoC, or should setup offer
+  "start over"?
+
+---
+
+## 12. Runtime setup
+
+This section designs the owner's decisions from after the acceptance run (§1.5): one Compose
+command, and the project and view picked in the editor. It supersedes the clone job (SD11, §5.2)
+and amends §3, §4.5, §5, §6 and §8, which carry notes pointing here.
+
+### 12.1 The flow
+
+```
+ browser                editor                       atomicd                   atomic.storage
+   │ open the link        │ GetSetupState ─────────────▶ UNCONFIGURED
+   │◀── setup page ───────│ ListWorkspaces ────────────▶ ─────────────────────▶ GET /workspaces
+   │ pick a workspace ───▶│ ListProjects(ws) ──────────▶ ─────────────────────▶ GET /workspaces/<ws>/projects
+   │ pick a project ─────▶│ ListRemoteViews(ws, p) ────▶ ─────────────────────▶ GET …/projects/<p>/refs/views
+   │ pick a view, Clone ─▶│ StartClone(ws, p, view) ───▶ CLONING (its own task)
+   │ polls every 2 s ────▶│ GetSetupState ─────────────▶ CLONING, progress   ─▶ GET …/projects/<p>/code
+   │                      │ GetSetupState ─────────────▶ READY (repository registered)
+   │                      │ Verify (§4.5), open the working copy, build the editor
+   │◀── HX-Redirect: / ───│
+```
+
+The editor sends slugs and a view name, never a URL (SD18). The identity, the token and the
+project's URL are made and used inside the sidecar.
+
+### 12.2 The setup service
+
+**Where it lives.** `atomicd/proto/atomicd/setup/v1/setup.proto`, proto package
+`atomicd.setup.v1` (SD16). It imports nothing from Atomic's contract, so the vendored files stay
+verbatim (SD9).
+
+- **Rust:** `atomicd/build.rs` compiles it with `protox` and `tonic-build`, as libatomic compiles
+  its own contract (`libatomic/build.rs`) [src], at the versions in Atomic's lockfile.
+- **Go:** `buf.yaml` gains the module `atomicd/proto`. `buf.gen.yaml` gains a managed override for
+  that module only, which sets `go_package` to
+  `github.com/Zaba505/atomic-doc-editor-poc/internal/atomicpb/setuppb`. The existing plugins, with
+  their `module=` option and `clean: true`, then write it to `internal/atomicpb/setuppb/`, so the
+  verify list's generated-code check covers it unchanged. UNVERIFIED that buf v2 applies a
+  per-module override this way; SC20 confirms it. If it doesn't, SC20 adds a second template and
+  extends the check in all four copies of the verify list.
+
+```proto
+syntax = "proto3";
+package atomicd.setup.v1;
+
+service SetupService {
+  rpc GetSetupState(GetSetupStateRequest) returns (SetupState);
+  rpc ListWorkspaces(ListWorkspacesRequest) returns (ListWorkspacesResponse);
+  rpc ListProjects(ListProjectsRequest) returns (ListProjectsResponse);
+  rpc ListRemoteViews(ListRemoteViewsRequest) returns (ListRemoteViewsResponse);
+  rpc StartClone(StartCloneRequest) returns (SetupState);
+}
+
+enum Phase {
+  PHASE_UNSPECIFIED = 0;
+  PHASE_UNCONFIGURED = 1;
+  PHASE_CLONING = 2;
+  PHASE_READY = 3;
+}
+
+enum Reason {
+  REASON_UNSPECIFIED = 0;
+  REASON_CONFIG = 1;       // config.toml, the server profile or the identity can't be used
+  REASON_AUTH = 2;         // atomic.storage refused the identity (401, 403), or no usable key
+  REASON_OFFLINE = 3;      // connect, DNS or TLS failure, or a request timeout
+  REASON_NOT_FOUND = 4;    // the workspace, project or view isn't on the remote
+  REASON_REMOTE = 5;       // any other refusal from atomic.storage
+  REASON_TIMEOUT = 6;      // the clone took longer than ATOMICD_CLONE_TIMEOUT
+  REASON_CLONE = 7;        // the clone failed locally: init, apply or materialize
+  REASON_INTERRUPTED = 8;  // the sidecar stopped during a clone; found at the next start
+}
+
+message SetupState {
+  Phase phase = 1;
+  string working_copy = 2;           // ATOMICD_REPOSITORY, absolute
+  optional Choice choice = 3;        // CLONING and READY
+  optional Failure last_failure = 4; // UNCONFIGURED after a failed clone; cleared by StartClone
+  optional Progress progress = 5;    // CLONING only
+}
+message Choice {
+  string workspace = 1;
+  string project = 2;
+  string view = 3;
+  string project_url = 4;            // https://<org>.<host>/workspaces/<ws>/projects/<p>/code
+}
+message Failure { Reason reason = 1; string message = 2; }
+message Progress { string step = 1; uint64 changes_done = 2; uint64 changes_total = 3; }
+
+message GetSetupStateRequest {}
+message ListWorkspacesRequest {}
+message ListWorkspacesResponse {
+  Server server = 1;
+  repeated Workspace workspaces = 2; // sorted by slug
+}
+message Server {
+  string url = 1;                    // the server profile's URL
+  string org = 2;                    // the org slug
+  string identity = 3;               // the sidecar's identity's name
+}
+message Workspace { string slug = 1; string name = 2; string visibility = 3; }
+message ListProjectsRequest { string workspace = 1; }
+message ListProjectsResponse { repeated Project projects = 1; } // sorted by slug
+message Project {
+  string slug = 1;
+  string name = 2;
+  string default_view = 3;
+  string visibility = 4;
+  optional string description = 5;
+}
+message ListRemoteViewsRequest { string workspace = 1; string project = 2; }
+message ListRemoteViewsResponse {
+  string project_url = 1;
+  repeated RemoteView views = 2;     // sorted by name
+}
+message RemoteView {
+  string name = 1;
+  string scope = 2;                  // "shared" or "draft"
+  optional string parent = 3;
+  uint64 change_count = 4;
+}
+message StartCloneRequest { string workspace = 1; string project = 2; string view = 3; }
+```
+
+These names are the design. SC17 may rename a field for the generators, and says so in its pull
+request.
+
+**Phases per method:**
+
+| Method | `UNCONFIGURED` | `CLONING` | `READY` |
+|---|---|---|---|
+| GetSetupState | served | served, with `progress` | served; `choice` comes from `origin` and the current view |
+| ListWorkspaces, ListProjects, ListRemoteViews | served | served | served |
+| StartClone | accepted: the phase becomes `CLONING` and the call returns at once | `atomicd:SETUP_IN_PROGRESS` | `atomicd:ALREADY_CONFIGURED` |
+
+**Errors.** The service returns a gRPC status whose message starts `atomicd:<REASON>: `, the same
+shape as libatomic's `atomic:<CODE>: ` (§4.4). A client decodes the prefix first:
+
+| Condition | Code | Prefix |
+|---|---|---|
+| A repository method before `READY` (§3.4, check 6) | `FAILED_PRECONDITION` | `atomicd:NOT_CONFIGURED` |
+| StartClone while `CLONING` | `FAILED_PRECONDITION` | `atomicd:SETUP_IN_PROGRESS` |
+| StartClone when `READY` | `FAILED_PRECONDITION` | `atomicd:ALREADY_CONFIGURED` |
+| A slug or view name that breaks §12.10's rules | `INVALID_ARGUMENT` | `atomicd:INVALID_ARGUMENT` |
+| `REASON_CONFIG` | `FAILED_PRECONDITION` | `atomicd:CONFIG` |
+| `REASON_AUTH` | `UNAUTHENTICATED` | `atomicd:AUTH` |
+| `REASON_OFFLINE` | `UNAVAILABLE` | `atomicd:OFFLINE` |
+| `REASON_NOT_FOUND` | `NOT_FOUND` | `atomicd:NOT_FOUND` |
+| `REASON_REMOTE` | `UNKNOWN` | `atomicd:REMOTE` |
+
+The prefix matters most for `UNAVAILABLE`: without one, it means the sidecar itself is down
+(§4.4). A failed clone is never an RPC error, because StartClone has already returned; it arrives
+as the state's `last_failure`.
+
+### 12.3 atomicd's lifecycle
+
+**Startup** keeps §3.7's steps 1 to 3: the socket, its mode and the identity. A missing identity
+still stops the sidecar. Step 4 now inspects `ATOMICD_REPOSITORY`:
+
+| What is there | What happens |
+|---|---|
+| The path isn't absolute, or its parent is missing | The sidecar stops, naming `--repository`, as today. |
+| The clone marker `<parent>/.<name>.atomicd-clone` exists (§12.5) | A clone was interrupted. The sidecar removes what that clone made (the path, or only its entries when the marker says the directory existed before), removes the marker, then applies the rows below. `last_failure` becomes `REASON_INTERRUPTED`. |
+| Nothing | `UNCONFIGURED`. |
+| An empty directory | `UNCONFIGURED`. |
+| The root of an Atomic working copy | Registered (SD3), and `READY`. Setup is skipped. |
+| Anything else: a file, a non-empty directory that isn't a working copy, or a directory inside one | The sidecar stops, naming `--repository`, as today. |
+
+**Transitions:**
+
+- `UNCONFIGURED` → `CLONING`: StartClone is accepted.
+- `CLONING` → `READY`: the clone succeeded and the repository is registered. The phase changes only
+  after registration finishes, so no call sees a half-made repository.
+- `CLONING` → `UNCONFIGURED`: the clone failed or timed out. What it made is removed first, and
+  `last_failure` says why.
+- `READY` lasts for the life of the process. Choosing another project means stopping the stack and
+  removing the working copy (§12.7).
+
+**Health.** `Health` returns `SERVING` in every phase. The Compose health check asks whether the
+socket is served, not whether there is a repository. Otherwise the editor, which hosts the setup
+page, could never start.
+
+**Shutdown.** SIGTERM or SIGINT during `CLONING` cancels the clone. The clone's task removes what
+it made and the marker, and `serve` waits for it within `stop_grace_period` (40 s). A process
+killed before then leaves the marker, and the next start cleans up.
+
+**Configuration:**
+
+- `--repository` / `ATOMICD_REPOSITORY`: as §3.2, except that the path may be missing or an empty
+  directory.
+- `--clone-timeout <seconds>` / `ATOMICD_CLONE_TIMEOUT`: positive; default 900, the old
+  `DOCEDIT_CLONE_TIMEOUT` default.
+- `ATOMIC_CONFIG_DIR`: as §3.2. Setup also reads its `config.toml` (§12.4).
+
+### 12.4 Listing: reaching atomic.storage
+
+atomicd resolves the server exactly as the CLI's `build_client_with_org` and
+`resolve_org_with_server` do (`atomic-cli/src/commands/client.rs`) [src], without the `--org` and
+`--server` overrides. It resolves again on every call, so an edited `config.toml` takes effect
+without a restart:
+
+1. **Config.** `atomic_config::GlobalConfig::load()` reads `$ATOMIC_CONFIG_DIR/config.toml`. It
+   only reads, and a missing file is an empty config [src].
+2. **Server profile.** `resolve_server(None)`: the `[servers.<default_server>]` profile, else the
+   legacy `[server]` block [src].
+   - A profile without `url` is `REASON_CONFIG`, with the CLI's hint "Run 'atomic identity
+     register <server-url>' first" [src].
+   - A `url` with a user name or a password is `REASON_CONFIG`, because the URL is shown to the
+     user.
+3. **Org.** The profile's `default_org`, else the identity's name [src].
+4. **Identity.** The sidecar's own (SD4). When the profile names an `identity` other than the
+   sidecar's, the call is `REASON_CONFIG`, naming both. Otherwise atomic.storage would answer with
+   a 401 that names neither, as a comment in the CLI warns [src].
+5. **Org URL.** `ServerConfig::org_base_url(org)`: `<scheme>://<org>.<host>[:port]`, or the URL
+   unchanged when the profile is `single_tenant` [src].
+6. **Token.** `atomic_remote::auth::token::get_token(<server url>, <identity>)` mints a
+   self-signed EdDSA JWT locally, with no network call [src]. It opens the store with
+   `open_default`, so the read-only mount needs the store's files to exist already, as push does
+   (W10).
+7. **Client.** `atomic_remote::StorageClient::new(<org url>, <org>, <token>)` [src].
+
+The calls:
+
+| Method | atomic.storage call | The CLI command that does the same [src] |
+|---|---|---|
+| ListWorkspaces | `StorageClient::list_workspaces`: `GET <org url>/workspaces` | `atomic workspace list` |
+| ListProjects | `StorageClient::list_projects(ws)`: `GET <org url>/workspaces/<ws>/projects` | `atomic project list -w <ws>` |
+| ListRemoteViews | `HttpRemote::with_config(<project url>, attach_identity(<config>, <project url>, Some(<identity>)))`, then `list_view_refs()`: `GET <org url>/workspaces/<ws>/projects/<p>/refs/views` | `atomic view list --remote` |
+
+- **The project URL** is `<org url>/workspaces/<ws>/projects/<p>/code`, the "VCS URL" that
+  `atomic project show` prints [src]. `repo.ParseProjectURL` accepts it [host].
+- **ListViews can't list a remote.** `DaemonState::resolve` refuses any `RepositoryRef.authority`
+  other than `"local"`, and a reference needs a registered repository [src] (W3).
+- **Timeouts.** `StorageClient` sets no request timeout [src], so atomicd bounds each listing call
+  at 30 s itself, and gives `HttpRemoteConfig` the same 30 s. A call that runs out is
+  `REASON_OFFLINE`. The caller's own deadline also ends it.
+- **Agent identities** are out of scope. The CLI adds a delegation certificate for them [src];
+  atomicd doesn't.
+
+### 12.5 Cloning
+
+`HostClone` is a port of the atomic-api path of `atomic-cli/src/commands/clone/command.rs`
+(SD19). Its header names the file and the pinned commit, as `HostMutation`'s does (§3.5).
+
+**StartClone** checks its fields (§12.10). Then, under the phase lock, it moves `UNCONFIGURED` to
+`CLONING`, records the choice, clears `last_failure`, and returns. The rest runs in a task the
+sidecar owns, not the call, so a client that disconnects or times out doesn't stop it:
+
+1. **Marker.** Write `<parent>/.<name>.atomicd-clone`, recording whether the path already existed
+   as an empty directory.
+2. **Resolve** the server, org, identity and project URL (§12.4).
+3. **Check the view.** `list_view_refs()` must list the chosen view. Otherwise the clone fails with
+   `REASON_NOT_FOUND`, and its message names the views the project has. This replaces the CLI's
+   "not found on remote — starting empty" path, which made the empty `dev` view [owner][src].
+4. **Directory.** Create the path, or use the existing empty directory. The CLI itself creates the
+   directory, then calls `Repository::init` on it [src], so an empty directory works.
+5. **The port,** in the CLI's order [src]:
+   1. `Repository::init`, then `begin_workspace_txn(Reconcile)`;
+   2. `HttpRemote::with_config`, with the sidecar's identity attached and the clone timeout;
+   3. `sync_pull` for the view, then `libatomic::identity_transport::reconcile_after_fetch`;
+   4. the view's manifest chain from the pack. No chain is `REASON_NOT_FOUND`, never an empty view;
+   5. saving the missing changes;
+   6. `reconcile_scaffold_view`, `apply_view_manifest` from root to leaf, and `remove_park_view`
+      (R10);
+   7. importing the pack's sidecar objects;
+   8. `align_to_view` and `materialize`;
+   9. `add_remote_default("origin", <project url>)`;
+   10. the set-ID convergence check, and the content index, whose failure is only a warning, as in
+       the CLI.
+6. **Register** the repository (SD3), with the function startup uses.
+7. **Finish.** Remove the marker. The phase becomes `READY`.
+
+**Left out** of the port: the Git bootstrap, `--all-views`, `--download-only`, `--into-existing`,
+`--insecure`, and all printing.
+
+- Every Atomic function the port calls is public, because the CLI is another crate [src]. What it
+  copies is the CLI's own helpers: about 500 lines, an UNVERIFIED estimate that SC19 settles.
+- New dependencies: `atomic-config` and `atomic-objects`, at the pinned `rev`. Both are already in
+  the lockfile through `atomic-remote` [src].
+
+**Progress.** The task updates `progress.step` (`connecting`, `fetching`, `saving`, `applying`,
+`materializing`, `configuring`) and the change counts as it goes.
+
+**Failure.** On an error, the timeout or a shutdown, the task removes what it made: the path, if
+it created it, or only the path's entries, if the directory existed before. It never follows a
+symbolic link out of the path. Then it removes the marker and sets `last_failure`. This is
+design.md D15's rule, now in the sidecar.
+
+**Timeout.** `ATOMICD_CLONE_TIMEOUT` bounds the whole task, and is also `HttpRemoteConfig`'s
+per-request timeout. Network steps are cancelled when it passes. Blocking steps (apply,
+materialize) run on `spawn_blocking` and can't be interrupted, so the task checks the deadline
+between steps, and reports `REASON_TIMEOUT` once the current step returns.
+
+### 12.6 Concurrency
+
+- **One phase.** The phase, the choice, `last_failure` and `progress` live behind one mutex, in a
+  `Setup` value that the setup service and the check layer share. No lock is held across I/O.
+- **Two StartClone calls at once.** The move from `UNCONFIGURED` to `CLONING` is a compare and set
+  under that mutex. Exactly one call is accepted; the other gets `atomicd:SETUP_IN_PROGRESS`. Two
+  editor tabs, or the editor and another client, can't start two clones.
+- **A clone in progress.** GetSetupState and the listings are served. StartClone gets
+  `SETUP_IN_PROGRESS`. Every repository method gets `NOT_CONFIGURED`, because nothing is
+  registered until the clone has finished.
+- **Listings** don't touch the working copy and take no lock, so they run alongside each other
+  and alongside a clone.
+- **After `READY`,** libatomic's per-repository mutex and the editor's semaphore apply as before
+  (§3.7).
+- **In the editor,** every tab polls the same sidecar state, and the switch from setup to editing
+  runs once, under a mutex (§12.8).
+
+### 12.7 Where the working copy goes
+
+- **Fixed by configuration** (SD20). `ATOMICD_REPOSITORY` and `DOCEDIT_WORKDIR` are both
+  `/workspace/${DOCEDIT_WORKCOPY:-project}` (SD12). The user picks what is cloned, not where.
+- **Not one folder per project,** such as `/workspace/<project>`. The editor and the sidecar would
+  have to agree on a path chosen at runtime, and "an existing working copy skips setup" would need
+  a search, and a rule for several candidates.
+- **The editor checks** that `DOCEDIT_WORKDIR` equals GetSetupState's `working_copy` at startup.
+  When it doesn't, the editor stops with exit status 78, naming `DOCEDIT_WORKDIR`.
+- **An existing working copy** is used as it is, whatever project it holds, and the editor shows
+  the project from `origin`. To pick another project, stop the stack, then remove or rename the
+  folder.
+- **The parent,** `/workspace`, is the host folder `DOCEDIT_HOST_WORKSPACE`. It must exist; the
+  sidecar never creates it. The clone marker sits there, beside the working copy, while a clone
+  runs.
+- **An empty directory** is used in place, and kept on failure, so a user can make the folder in
+  advance, or mount it.
+
+### 12.8 The editor
+
+**Packages:**
+
+| Package | Change |
+|---|---|
+| `internal/setup` | **New.** The vocabulary: `Phase`, `State`, `Choice`, `Failure`, `Progress`, `Server`, `Workspace`, `Project`, `RemoteView`, and `Error{Op, Reason, Message}`. Its reasons are §12.2's, plus `Unavailable` (the sidecar is down) and `Timeout` (the call's deadline passed). |
+| `internal/atomicrpc` | Gains the setup calls over `setuppb`: `SetupState`, `Workspaces`, `Projects`, `RemoteViews` and `StartClone`. It decodes the `atomicd:<REASON>:` prefix into a `*setup.Error`. Like the existing calls, they set no deadline of their own and send the contract version header; their callers in `web` and `app` give each one the `DOCEDIT_RPC_TIMEOUT` deadline. |
+| `internal/web` | Gains the setup pages, over an interface it declares, with exactly those five calls. |
+| `internal/bootstrap` | `Want.Project` goes. Step 3 requires an `origin` that `repo.ParseRemoteURL` accepts, and returns it as `Outcome.Project`. |
+| `internal/app` | Starts in setup mode or editing mode, and switches once (below). `DOCEDIT_PROJECT_URL` goes; `DOCEDIT_SIDECAR_WAIT` is added. |
+
+**Startup** (`app.Init`):
+
+1. The host check and the settings, as before, without `DOCEDIT_PROJECT_URL`. New:
+   `DOCEDIT_SIDECAR_WAIT`, a positive duration, default 60 s.
+2. Dial, as before.
+3. **Wait for the sidecar.** Call GetSetupState until it answers, retrying every second until
+   `DOCEDIT_SIDECAR_WAIT` has passed. The pause comes from the host: `app.Host` gains a
+   `Sleep(ctx, d) error`, and tests pass one that returns at once. Compose already starts the
+   editor after the sidecar is healthy; the wait covers an orchestrator that doesn't.
+4. `working_copy` must equal `DOCEDIT_WORKDIR` (§12.7).
+5. The session token and the certificate, as before.
+6. **`READY`:** run Verify (§4.5, as changed), open the working copy and build the editor, as
+   today. This is editing mode. **Otherwise,** setup mode, and nothing under `DOCEDIT_WORKDIR` is
+   opened.
+7. Listen, and print the link. In setup mode the line ends `(setup: pick a project)` instead of
+   naming the project and the view.
+
+**The switch.** `app` serves one handler, which holds either the setup handler or the editor's,
+behind a mutex. When the status poll sees `READY`, it asks the switch to finish. The first caller,
+under the mutex:
+
+1. runs Verify;
+2. opens the working copy and sweeps the editor's leftover temporary files;
+3. builds the editor and its web handler;
+4. swaps the handler.
+
+Later callers find the switch done. On a failure, the setup page shows it (escaped, D16), nothing
+is swapped, and the next poll tries again. Whatever the switch opens is closed by an `OnStop` that
+`Init` registers up front, because nothing can register one after startup.
+
+**Routes in setup mode.** Every one sits behind the session token (D19) and design.md §8.1's
+guards, and every POST needs `HX-Request: true` (D17):
+
+| Method | Path | Response |
+|---|---|---|
+| GET | `/setup[?workspace=<ws>[&project=<p>]]` | The full page. `UNCONFIGURED`: `last_failure`, if any, then the workspaces, plus the projects and views of the ones in the query, so the page works without JavaScript. `CLONING`: the progress panel. `READY`: 303 to `/`. |
+| GET | `/setup/projects?workspace=<ws>` | Fragment: the workspace's projects. |
+| GET | `/setup/views?workspace=<ws>&project=<p>` | Fragment: the project's remote views as radio buttons, and a Clone button. |
+| POST | `/setup/clone` | Fields `workspace`, `project` and `view`. Calls StartClone and returns the progress fragment. 409 with the progress fragment on `SETUP_IN_PROGRESS`; `HX-Redirect: /` on `ALREADY_CONFIGURED`; 422 on `INVALID_ARGUMENT`. |
+| GET | `/setup/status` | Fragment, polled with `hx-trigger="every 2s"`. `CLONING`: the progress. `READY`: the switch, then `HX-Redirect: /`. `UNCONFIGURED`: the failure, and the picker again, with the last choice selected. |
+| any | every editor route | GET: 303 to `/setup`. Any other method: 409, "setup isn't finished". |
+
+In editing mode, `/setup` and its fragments answer with a 303 to `/`.
+
+**Picking.** Workspaces, then projects, then views, each a list from the sidecar. No view is
+selected in advance: the project's `default_view` is labelled "(project default)", and the user
+picks one (§1.5). After a failed clone, the user's own last choice is selected.
+
+**What the page says:**
+
+| Case | Message, and what's offered |
+|---|---|
+| No workspaces | "No workspaces in org `<org>` on `<server>` for identity `<name>`." The CLI command that creates one, and Reload. |
+| A workspace with no projects | "No projects in workspace `<ws>`." The CLI command that creates one, and Back. |
+| A project with no views | "Project `<p>` has no views on atomic.storage yet, so there is nothing to clone. Push a view to it with the atomic CLI first." No Clone button (Q1). |
+| `REASON_AUTH` | "atomic.storage refused identity `<name>`." How to register it (`atomic identity register https://atomic.storage`), and Retry. |
+| `REASON_OFFLINE` | "Couldn't reach `<server>`." Retry. |
+| `REASON_CONFIG` | The sidecar's message, then "Fix `~/.atomic/config.toml`, then Retry." |
+| The sidecar is unavailable | "The sidecar isn't answering." A 503, and Retry. |
+| A clone that failed (`REASON_CLONE`, `REASON_REMOTE`, `REASON_NOT_FOUND`) | The failure's message, above the picker. |
+| `REASON_TIMEOUT` | "The clone took longer than `ATOMICD_CLONE_TIMEOUT` allows, and was removed." |
+| `REASON_INTERRUPTED` | "The last clone was interrupted, and its partial working copy was removed." |
+| Verify fails after `READY` | Verify's message, and Retry. |
+
+### 12.9 Compose
+
+**Services:**
+
+| Service | Starts after | Mounts |
+|---|---|---|
+| `atomicd` | — | `/workspace` (rw), `/atomic-config` (ro), `atomicd-socket` at `/run/atomicd` |
+| `editor` | `atomicd` healthy | `/workspace` (rw), `atomicd-socket` at `/run/atomicd` |
+
+- **Removed:** the `clone` service, `deploy/clone/clone.sh`, and `DOCEDIT_PROJECT_URL` and
+  `DOCEDIT_VIEW` from `compose.yaml`, `deploy/compose.env.example` and the editor's settings.
+- **Renamed:** `DOCEDIT_CLONE_TIMEOUT` becomes `ATOMICD_CLONE_TIMEOUT`, passed to `atomicd`.
+- **Kept:** §5.3 to §5.5, except that `ATOMIC_HOST_CONFIG` is mounted in `atomicd` only.
+- **`compose.podman.yaml`** keeps `userns_mode: keep-id` and `security_opt: [label=disable]` on
+  `atomicd` and `editor`, and drops its `clone` entry. An override for a service that the base
+  file no longer has would define a service with no image.
+- **The release CLI image** moves from `deploy/clone/` to `deploy/atomic-cli/`, with `atomic` as
+  its entrypoint. Only `compose.e2e.yaml` uses it, for its `init` job. That file now declares
+  `atomicd`'s dependency on `init` itself, because `compose.yaml` no longer has `clone`. The
+  `images` CI job builds it and checks `atomic --version`, as before.
+
+**One invocation:** `docker compose up --build`, or
+`podman compose -f compose.yaml -f compose.podman.yaml up --build`.
+
+- **Why podman-compose failed before.** It gives each container `--requires=` every service it
+  depends on, transitively (`flat_deps` and `rec_deps` in `podman_compose.py`) [host]. So the
+  editor required the one-shot `clone` container, which had exited, and stayed in `Created` with
+  "internal libpod error" [owner].
+- **Why it works now.** The editor's only dependency is `atomicd`, which keeps running.
+  podman-compose 1.6 enforces `condition: service_healthy` with `podman wait
+  --condition=healthy`, on Podman 4.6 or later [host]. The editor's own wait (§12.8) covers the
+  rest.
+- **UNVERIFIED** on the owner's machine (R11). SC23 runs the single invocation on a Podman host,
+  and SC15 (#83) checks it again with a real project.
+
+**The `.env` file:** `DOCEDIT_HOST_WORKSPACE`, `DOCEDIT_WORKCOPY`, `ATOMIC_HOST_CONFIG`,
+`ATOMICD_IDENTITY`, `DOCEDIT_UID`, `DOCEDIT_GID`, `DOCEDIT_PORT` and `ATOMICD_CLONE_TIMEOUT`, with
+§6's meanings. No variable names a project or a view.
+
+### 12.10 Security
+
+- **The same boundary.** The setup service is on the same socket, behind the same checks (§3.4):
+  the peer UID, the allowlist (now with the five setup methods), the contract version header
+  (the Go client sends it on every call), and no credential metadata.
+- **The caller never sends a URL** (SD18). atomicd builds every URL from `config.toml` and the
+  slugs, so no caller can send a token the sidecar mints to another host.
+- **Input rules,** checked before any network call:
+  - A workspace or project slug is 1 to 100 bytes of ASCII letters, digits, `-`, `_` and `.`, and
+    isn't `.` or `..`. It can't add a path segment, a query, a fragment, userinfo or a percent
+    escape.
+  - A view name is 1 to 255 bytes of UTF-8 with no control characters. StartClone also needs it in
+    the remote's list (§12.5).
+- **Redaction.** Every message the service returns or logs goes through one function, which:
+  - removes the userinfo from any URL in it;
+  - never includes a header value or a token: tokens are minted only after the checks pass, and no
+    message is built from request headers;
+  - for `REASON_AUTH` and `REASON_OFFLINE`, uses atomicd's own sentence, naming the server, the org
+    and the identity, never `RemoteError`'s text;
+  - for `REASON_REMOTE`, redacts `RemoteError`'s text and cuts it to 500 bytes.
+- **Logs:** method names, durations, outcomes, phase changes and reasons. Never slugs, URLs,
+  messages or bodies (§8).
+- **The filesystem.** A clone writes only under `ATOMICD_REPOSITORY` and to its marker, and cleanup
+  removes only what the clone made (§12.5).
+- **The editor** shows messages HTML-escaped (D16) and never logs them. The setup POST has every
+  guard the editor's other mutations have.
+- **The identity** is still loaded once, at startup (SD4). Setup authenticates as that identity
+  and no other, and refuses a server profile bound to another identity (§12.4).
+
+### 12.11 Testing
+
+**Rust,** in-process, with §3.8's fixtures and nothing beyond loopback:
+
+- **The server:** a `config.toml` in the temporary `ATOMIC_CONFIG_DIR`, whose profile has
+  `url = "http://127.0.0.1:<port>"`, a `default_org` and `single_tenant = true`. The org URL is
+  then the stub's own address, with no subdomain [src].
+- **The stub:** an HTTP server on 127.0.0.1, as the push tests use, answering:
+  - `GET /workspaces`;
+  - `GET /workspaces/<ws>/projects`;
+  - `GET /workspaces/<ws>/projects/<p>/refs/views`;
+  - the `/code` sync pull, with a hand-built `SyncPack`, as Atomic's own
+    `atomic-cli/tests/it/clone_sidecar_integration_test.rs` does [src].
+
+  It records each request's `Authorization` header, so a test can check that the token was minted
+  for the sidecar's identity.
+- **What they cover:**
+  - each phase against every allowlisted method;
+  - concurrent StartClone calls, with exactly one accepted;
+  - a clone that reaches `READY`, with `origin`, the current view, the files, and a working
+    ResolveRepository;
+  - a view the remote doesn't list;
+  - a remote with only `main`, which leaves no local `dev` (R10);
+  - a 401, giving `AUTH`; a closed port, giving `OFFLINE`;
+  - a stalled stub with a 1 s clone timeout, giving `TIMEOUT` and leaving nothing behind;
+  - a marker at startup;
+  - an empty directory, kept on failure;
+  - a URL with userinfo, and a profile bound to another identity, both giving `CONFIG`;
+  - no returned or logged string containing the token or a password.
+
+**Go:**
+
+- `atomicrpc`: a fake `SetupService` over `bufconn`; each prefix decoded; deadlines.
+- `web`: the setup pages over a fake of the interface: each phase, each row of §12.8's message
+  table, the guards on POST, the poll's redirect, and the editor's routes in setup mode.
+- `app`: startup against a fake sidecar in each phase; the wait, with a fake `Sleep`; a
+  `DOCEDIT_WORKDIR` mismatch, giving exit status 78; concurrent polls that run the switch once,
+  under `-race`.
+
+**End to end** (SC24): a variant that starts `atomicd` with no working copy, and a `config.toml`
+pointing at a closed port. From another container, it checks that:
+
+- Health is `SERVING`, and the phase is `UNCONFIGURED`;
+- ResolveRepository is `NOT_CONFIGURED`;
+- ListWorkspaces is `OFFLINE`;
+- StartClone ends `UNCONFIGURED`, with `REASON_OFFLINE`, and leaves no directory and no marker.
+
+A successful clone needs atomic.storage, so SC15 (#83) covers it by hand.
+
+**The verify list** doesn't change, unless SC20 finds that the per-module override doesn't work
+(§12.2).
