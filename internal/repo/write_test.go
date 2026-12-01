@@ -216,6 +216,23 @@ func TestRepo_Record(t *testing.T) {
 		requireCalls(t, script, argv, changeArgv(goldenPrefix))
 	})
 
+	t.Run("ignores the fence", func(t *testing.T) {
+		t.Parallel()
+		argv := recordArgv("golden", "m", "a.txt")
+		r, script := newRepo(t,
+			atomicclitest.Step{Args: argv, Result: golden(t, "record")},
+			sampleStep(t, "change", changeArgv(goldenPrefix)),
+		)
+		_, err := r.Record(context.Background(), repo.RecordRequest{
+			Identity: "golden",
+			Message:  "m",
+			Paths:    []string{"a.txt"},
+			Expected: "NOT BASE32 AT ALL",
+		})
+		require.NoError(t, err)
+		requireCalls(t, script, argv, changeArgv(goldenPrefix))
+	})
+
 	t.Run("refuses an incomplete request without running atomic", func(t *testing.T) {
 		t.Parallel()
 		cases := []struct {

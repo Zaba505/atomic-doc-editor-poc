@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"sync"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/metadata"
@@ -26,6 +27,10 @@ const (
 	opTracked = "tracked"
 	opViews   = "views"
 	opRemotes = "remotes"
+
+	opRecord     = "record"
+	opCreateView = "view create"
+	opSwitchView = "view switch"
 )
 
 // Client calls the sidecar over Atomic's gRPC contract (sidecar design §4).
@@ -34,11 +39,14 @@ const (
 // context does, and one whose deadline passes fails with [repo.Timeout].
 // Every failed call returns a [*repo.Error].
 type Client struct {
-	daemon atomicpb.DaemonServiceClient
-	query  atomicpb.RepositoryQueryServiceClient
-	views  atomicpb.ViewServiceClient
-	sync   atomicpb.SyncServiceClient
-	random io.Reader // request IDs, for the calls that carry one
+	daemon   atomicpb.DaemonServiceClient
+	query    atomicpb.RepositoryQueryServiceClient
+	mutation atomicpb.RepositoryMutationServiceClient
+	views    atomicpb.ViewServiceClient
+	sync     atomicpb.SyncServiceClient
+
+	randomMu sync.Mutex // guards random, which need not be safe for concurrent use
+	random   io.Reader  // request IDs, for the calls that carry one
 }
 
 // New returns a client that calls the sidecar over conn, usually from
@@ -56,11 +64,12 @@ func New(conn grpc.ClientConnInterface, random io.Reader) (*Client, error) {
 	}
 	cc := versionedConn{conn: conn}
 	return &Client{
-		daemon: atomicpb.NewDaemonServiceClient(cc),
-		query:  atomicpb.NewRepositoryQueryServiceClient(cc),
-		views:  atomicpb.NewViewServiceClient(cc),
-		sync:   atomicpb.NewSyncServiceClient(cc),
-		random: random,
+		daemon:   atomicpb.NewDaemonServiceClient(cc),
+		query:    atomicpb.NewRepositoryQueryServiceClient(cc),
+		mutation: atomicpb.NewRepositoryMutationServiceClient(cc),
+		views:    atomicpb.NewViewServiceClient(cc),
+		sync:     atomicpb.NewSyncServiceClient(cc),
+		random:   random,
 	}, nil
 }
 

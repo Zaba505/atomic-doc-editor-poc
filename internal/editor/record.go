@@ -121,7 +121,10 @@ func (s *Service) Record(ctx context.Context, req RecordRequest) (Recorded, erro
 		return Recorded{}, err
 	}
 
-	change, err := s.record(repo.RecordRequest{Identity: id.Name, Message: req.Message, Paths: strs(paths)})
+	// Expected fences the record on the Status read above, under the same
+	// semaphore (sidecar design SD15): a view moved outside the editor since
+	// then fails as Stale instead of recording onto the wrong view.
+	change, err := s.record(repo.RecordRequest{Identity: id.Name, Message: req.Message, Paths: strs(paths), Expected: st.State})
 	if err != nil {
 		return Recorded{}, recordError(err, id.Name)
 	}

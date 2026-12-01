@@ -29,9 +29,16 @@ type CloneRequest struct {
 }
 
 // RecordRequest is one record of the given paths under an identity.
+//
+// Expected is the fence of sidecar design SD15: the [Status.State] the caller
+// read just before recording, in the same critical section. The sidecar
+// client sends it so that a view moved outside the editor fails with [Stale]
+// instead of recording onto the wrong view; empty sends no fence. The CLI
+// adapter ignores it.
 type RecordRequest struct {
 	Identity, Message string
 	Paths             []string
+	Expected          string
 }
 
 // PushRequest is one push of a view to a remote.
