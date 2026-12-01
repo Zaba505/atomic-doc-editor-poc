@@ -36,6 +36,12 @@ jobs:
         with:
           go-version-file: go.mod
 
+      # Regenerates internal/atomicpb from third_party/atomic/proto and fails
+      # when the result differs from what is committed. `git status`, not
+      # `git diff`, so that a new untracked file fails it too.
+      - name: Check the generated code
+        run: go tool buf generate && test -z "$(git status --porcelain -- internal/atomicpb)"
+
       - name: Build
         run: go build ./...
 

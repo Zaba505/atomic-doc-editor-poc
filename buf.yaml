@@ -1,0 +1,5 @@
+# The module buf reads: Atomic's gRPC contract, vendored verbatim from the
+# pinned commit. See third_party/atomic/README.md for how to move the pin.
+version: v2
+modules:
+  - path: third_party/atomic/proto
