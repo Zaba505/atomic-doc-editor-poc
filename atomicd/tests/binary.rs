@@ -263,6 +263,9 @@ fn serve_starts_with_a_read_only_identity_store() {
     let config_dir = fixture.config_dir();
     let identities = config_dir.join("identities");
     let store_config = identities.join("config.toml");
+    // The modes stop a write for any user but root; the snapshot catches one
+    // under any user.
+    let before = snapshot(&config_dir);
     set_mode(&store_config, 0o400);
     set_mode(&identities, 0o500);
     set_mode(&config_dir, 0o500);
@@ -283,6 +286,31 @@ fn serve_starts_with_a_read_only_identity_store() {
     if let Err(panic) = log {
         std::panic::resume_unwind(panic);
     }
+    assert_eq!(snapshot(&config_dir), before, "the store was written");
+}
+
+/// A file's bytes and modification time.
+type FileState = (Vec<u8>, std::time::SystemTime);
+
+/// Every file and directory under `dir`, with each file's bytes and
+/// modification time, in a stable order.
+fn snapshot(dir: &Path) -> Vec<(std::path::PathBuf, Option<FileState>)> {
+    let mut entries = Vec::new();
+    let mut pending = vec![dir.to_path_buf()];
+    while let Some(path) = pending.pop() {
+        let metadata = std::fs::symlink_metadata(&path).unwrap();
+        if metadata.is_dir() {
+            for entry in std::fs::read_dir(&path).unwrap() {
+                pending.push(entry.unwrap().path());
+            }
+            entries.push((path, None));
+        } else {
+            let contents = std::fs::read(&path).unwrap();
+            entries.push((path, Some((contents, metadata.modified().unwrap()))));
+        }
+    }
+    entries.sort_by(|a, b| a.0.cmp(&b.0));
+    entries
 }
 
 /// Records one change through the sidecar on `socket`, as a caller would.
@@ -334,11 +362,14 @@ fn a_record_logs_neither_its_request_nor_the_identity() {
     let fixture = Fixture::new();
     let (socket, repo) = (fixture.path("atomicd.sock"), fixture.path("repo"));
     let config_dir = fixture.config_dir();
-    let identity = atomic_identity::IdentityStore::open_existing(&config_dir.join("identities"))
+    let store =
+        atomic_identity::IdentityStore::open_existing(&config_dir.join("identities")).unwrap();
+    let identity = store.get_default().unwrap().unwrap();
+    let secret = *store
+        .load_keypair(&identity.id, None)
         .unwrap()
-        .get_default()
-        .unwrap()
-        .unwrap();
+        .secret
+        .as_bytes();
     std::fs::write(fixture.dir.path().join("repo/notes.txt"), "hello\n").unwrap();
     {
         let repository = Repository::open(fixture.dir.path().join("repo")).unwrap();
@@ -391,4 +422,23 @@ fn a_record_logs_neither_its_request_nor_the_identity() {
         !log.contains(&identity.public_key_base32()),
         "the public key was logged:\n{log}"
     );
+    // The secret key, in the encodings a log line could carry it in: the
+    // store's base64, hex, and the byte array Debug prints.
+    let hex: String = secret.iter().map(|byte| format!("{byte:02x}")).collect();
+    let bytes = format!("{secret:?}");
+    let base64 = std::fs::read_dir(config_dir.join("identities"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path().join("secret.key"))
+        .find(|path| path.exists())
+        .map(|path| std::fs::read_to_string(path).unwrap())
+        .unwrap();
+    let base64 = base64
+        .lines()
+        .find_map(|line| line.strip_prefix("data = "))
+        .unwrap()
+        .trim_matches('"')
+        .to_owned();
+    for encoded in [hex, bytes, base64] {
+        assert!(!log.contains(&encoded), "the secret key was logged:\n{log}");
+    }
 }

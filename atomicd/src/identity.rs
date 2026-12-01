@@ -102,6 +102,9 @@ impl SidecarIdentity {
 
     /// The signing credentials `RecordOptions::with_signing_identity` takes,
     /// built as atomic-cli's `Record::resolve_signing_identity` builds them.
+    ///
+    /// Never log the result, or a `RecordOptions` holding it: upstream derives
+    /// `Debug` on both, and that form prints the secret key.
     pub fn signing_identity(&self) -> SigningIdentity {
         SigningIdentity {
             signer_did: self.signer_did.clone(),

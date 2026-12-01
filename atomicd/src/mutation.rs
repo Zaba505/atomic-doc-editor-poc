@@ -28,6 +28,13 @@
 //!   `Record::resolve_signing_identity`
 //!   (`atomic-cli/src/commands/record/builder.rs`) builds them; see
 //!   [`SidecarIdentity::signing_identity`].
+//! - [`default_ref`] is `default_ref`, crate-private in
+//!   `libatomic/src/daemon/services.rs`, unchanged.
+//!
+//! Besides signing and the author, one more difference from upstream: a
+//! refused Record returns before `DaemonState::log_rpc`, so libatomic's own
+//! per-call log file has no line for it. atomicd's log layer still logs the
+//! call and its code.
 //!
 //! Neither the copy nor the wrapper logs a request body, a secret key or a
 //! DID.
@@ -87,7 +94,8 @@ impl HostMutation {
 }
 
 /// libatomic's `default_ref`, which is crate-private: the reference a request
-/// without a `repository` resolves, and fails to.
+/// without a `repository` resolves, and fails to. Copied unchanged at the
+/// commit the module header names.
 fn default_ref() -> RepositoryRef {
     RepositoryRef {
         authority: String::new(),
