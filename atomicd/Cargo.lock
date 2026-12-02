@@ -386,6 +386,7 @@ dependencies = [
  "atomic-config",
  "atomic-core",
  "atomic-identity",
+ "atomic-objects",
  "atomic-remote",
  "atomic-repository",
  "blake3",

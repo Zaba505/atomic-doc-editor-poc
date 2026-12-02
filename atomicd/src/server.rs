@@ -31,11 +31,11 @@ use tower::ServiceBuilder;
 
 use crate::check::CheckLayer;
 use crate::clone::{
-    marker_path, read_marker, register, remove_leftovers, working_copy_root, Cancel, Cloner,
-    Clones, NotImplemented,
+    marker_path, read_marker, register, remove_leftovers, working_copy_root, Cancel, Cloner, Clones,
 };
 use crate::config::{ServeSettings, REPOSITORY_VAR, SOCKET_VAR};
 use crate::daemon::HostDaemon;
+use crate::host_clone::HostClone;
 use crate::identity::{IdentityLoadError, SidecarIdentity};
 use crate::log::LogLayer;
 use crate::mutation::HostMutation;
@@ -170,8 +170,8 @@ impl OwnSocket {
 /// cannot be loaded is refused after the bind, and the socket bound is
 /// removed. The identity store is only read, never written.
 ///
-/// The sidecar clones with [`NotImplemented`] until SC19 provides the real
-/// cloner; [`Sidecar::with_cloner`] replaces it.
+/// The sidecar clones with [`HostClone`], as its identity (§12.5);
+/// [`Sidecar::with_cloner`] replaces it.
 pub fn bind(settings: &ServeSettings) -> Result<Sidecar, StartError> {
     let found = inspect(&settings.repository)?;
 
@@ -205,6 +205,7 @@ pub fn bind(settings: &ServeSettings) -> Result<Sidecar, StartError> {
         }
     };
 
+    let cloner: Arc<dyn Cloner> = Arc::new(HostClone::new(identity.clone()));
     Ok(Sidecar {
         listener,
         socket,
@@ -214,7 +215,7 @@ pub fn bind(settings: &ServeSettings) -> Result<Sidecar, StartError> {
         identity,
         listing_timeout: LISTING_TIMEOUT,
         clone_timeout: settings.clone_timeout,
-        cloner: Arc::new(NotImplemented),
+        cloner,
     })
 }
 
@@ -418,7 +419,7 @@ impl Sidecar {
         self.setup.state()
     }
 
-    /// Clones with `cloner` instead of [`NotImplemented`].
+    /// Clones with `cloner` instead of [`HostClone`].
     pub fn with_cloner(mut self, cloner: Arc<dyn Cloner>) -> Self {
         self.cloner = cloner;
         self

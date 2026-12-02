@@ -844,7 +844,7 @@ README describes the single-invocation flow, and SC15 (#83) re-checks the stack 
 | R7 | **Push over the sidecar behaves differently on atomic.storage** from the CLI the old design was checked against. | SC15. |
 | R8 | **design.md D6 is wrong** about signing (§3.5): the CLI-based editor on `main` records unsigned changes. | SC14 marks D6 as contradicted. The sidecar fixes it for this PoC; B1 reports it upstream. |
 | R9 | **The clone port** (§12.5) drifts from the CLI's clone when the pin moves, or behaves differently from it on atomic.storage. | Its header names the upstream file and commit, as the Record copy does (R2). SC19 tests it against a stub; SC15 (#83) runs it against atomic.storage. Section 7 (W18) asks upstream for a clone in the contract. |
-| R10 | **The scaffold view:** `Repository::init` makes a shared root view (`dev`), and a remote view of the same name with another scope or parent fails to apply unless the scaffold goes first [src]. | The port keeps the CLI's `reconcile_scaffold_view` and `remove_park_view`. SC19 tests a remote `dev` draft, and a remote with only `main`, which must leave no local `dev` view. |
+| R10 | **The scaffold view:** `Repository::init` makes a shared root view (`dev`), and a remote view of the same name with another scope or parent fails to apply unless the scaffold goes first [src]. | The port keeps the CLI's `reconcile_scaffold_view` and `remove_park_view`, and initializes with `Repository::init_with_view(<path>, <chosen view>)`, so the scaffold is the chosen view rather than `dev`. SC19 tests a remote `dev` draft, and a remote with only `main`, which leaves no local `dev` view. |
 | R11 | **A single `up` still fails under podman-compose** for a reason this design didn't see, for example the health condition or the named socket volume. | §12.9 relies on podman-compose's own source [host], and the editor waits for the sidecar itself (`DOCEDIT_SIDECAR_WAIT`). UNVERIFIED on the owner's machine; SC23 runs the single invocation on a Podman host, and SC15 (#83) checks it again. |
 | R12 | **The server profile** in the owner's `config.toml` isn't what §12.4 assumes: no `default_org`, a `single_tenant` server, or a profile bound to another identity. | The resolution is the CLI's own [src], and `atomic workspace list` works on the owner's machine [owner]. A profile bound to another identity is refused with a message that names both (§12.4). |
 | R13 | **Listing and cloning need the network** inside the sidecar's container, which until now only pushed. | Nothing in the stack limits egress today. SC23 lists workspaces from inside the container on a real host. |
@@ -1125,7 +1125,8 @@ sidecar owns, not the call, so a client that disconnects or times out doesn't st
 4. **Directory.** Create the path, or use the existing empty directory. The CLI itself creates the
    directory, then calls `Repository::init` on it [src], so an empty directory works.
 5. **The port,** in the CLI's order [src]:
-   1. `Repository::init`, then `begin_workspace_txn(Reconcile)`;
+   1. `Repository::init_with_view` with the chosen view, so a remote without `dev` leaves no local
+      `dev` (R10), then `begin_workspace_txn(Reconcile)`;
    2. `HttpRemote::with_config`, with the sidecar's identity attached and the clone timeout;
    3. `sync_pull` for the view, then `libatomic::identity_transport::reconcile_after_fetch`;
    4. the view's manifest chain from the pack. No chain is `REASON_NOT_FOUND`, never an empty view;
@@ -1144,7 +1145,8 @@ sidecar owns, not the call, so a client that disconnects or times out doesn't st
 `--insecure`, and all printing.
 
 - Every Atomic function the port calls is public, because the CLI is another crate [src]. What it
-  copies is the CLI's own helpers: about 500 lines, an UNVERIFIED estimate that SC19 settles.
+  copies is the CLI's own helpers. SC19 settled the size: `atomicd/src/host_clone.rs` is 482 lines
+  of code, 652 with its comments, before its tests.
 - New dependencies: `atomic-config` and `atomic-objects`, at the pinned `rev`. Both are already in
   the lockfile through `atomic-remote` [src].
 
