@@ -5,7 +5,7 @@
 //! The clone itself is a fake [`Cloner`]: these tests cover everything around
 //! it (the startup inspection, the phase check, StartClone, the marker, the
 //! cleanup, the timeout and the shutdown). The fake makes a working copy with
-//! `Repository::init` and an `origin`, as the real cloner (SC19) will.
+//! `Repository::init` and an `origin`, as the real cloner, `HostClone`, does.
 //!
 //! `ATOMIC_CONFIG_DIR` is process-wide, so every test runs serialised.
 
@@ -1121,7 +1121,7 @@ async fn a_failed_clone_empties_a_directory_that_existed_and_keeps_it() {
 
 #[tokio::test]
 #[serial]
-async fn the_production_cloner_fails_at_once_with_reason_clone() {
+async fn the_production_cloner_without_a_server_profile_fails_with_reason_config() {
     let fixture = Fixture::new();
     let settings = fixture.settings(DEFAULT_CLONE_TIMEOUT);
     let sidecar = server::bind(&settings).unwrap();
@@ -1137,11 +1137,9 @@ async fn the_production_cloner_fails_at_once_with_reason_clone() {
 
     running.start_clone().await.unwrap();
     let state = running.wait_for(Phase::Unconfigured).await;
-    assert_eq!(reason(&state), Some(Reason::Clone));
-    assert_eq!(
-        state.last_failure.unwrap().message,
-        atomicd::clone::NOT_IMPLEMENTED
-    );
+    // The fixture's configuration directory has no config.toml, so there is
+    // no server profile to clone from.
+    assert_eq!(reason(&state), Some(Reason::Config));
     assert_absent(&fixture.path);
     assert_absent(&fixture.marker());
     running.stop().await;

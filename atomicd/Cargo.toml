@@ -29,6 +29,9 @@ atomic-remote = { git = "https://github.com/atomicdotdev/atomic", rev = "bf9893a
 # The server profile the setup service's listings resolve, exactly as the CLI's
 # build_client_with_org does (docs/sidecar.md §12.4, W17).
 atomic-config = { git = "https://github.com/atomicdotdev/atomic", rev = "bf9893adb57dccbaa8f7e14277e02d060d74bf53" }
+# The SyncPack, SyncWants and view snapshots the clone port reads from the
+# `/code` pull (docs/sidecar.md §12.5).
+atomic-objects = { git = "https://github.com/atomicdotdev/atomic", rev = "bf9893adb57dccbaa8f7e14277e02d060d74bf53" }
 
 # The gRPC crates must be the ones libatomic uses, or the generated traits
 # don't line up. Every other version below is the one Atomic's Cargo.lock holds.

@@ -16,7 +16,7 @@
 //!
 //! # The copied code
 //!
-//! [`HostSetup::resolve`] repeats `build_client_with_org` and
+//! [`resolve`] repeats `build_client_with_org` and
 //! `resolve_org_with_server` from `atomic-cli/src/commands/client.rs` at
 //! commit `bf9893adb57dccbaa8f7e14277e02d060d74bf53`, which live only in the
 //! CLI's binary crate (W17). It differs in three places, each from §12.4:
@@ -172,6 +172,11 @@ impl SetupError {
     pub fn kind(&self) -> Kind {
         self.kind
     }
+
+    /// atomicd's own sentence about it, without the prefix.
+    pub fn message(&self) -> &str {
+        &self.message
+    }
 }
 
 impl From<SetupError> for Status {
@@ -296,20 +301,165 @@ pub fn parse_project_url(project_url: &str) -> Option<(String, String)> {
     }
 }
 
-/// The server a listing call talks to, resolved from `config.toml` for this
-/// call alone (§12.4), with the token that authenticates the sidecar's
-/// identity to it.
-struct Target {
+/// The server a listing call or a clone talks to, resolved from
+/// `config.toml` for that call alone (§12.4), with the token that
+/// authenticates the sidecar's identity to it.
+pub(crate) struct Target {
     /// The server profile's URL.
-    server_url: String,
+    pub(crate) server_url: String,
     /// The org slug.
-    org: String,
+    pub(crate) org: String,
     /// `<scheme>://<org>.<host>[:port]`, or the server URL for a
     /// single-tenant profile.
-    org_url: String,
+    pub(crate) org_url: String,
     /// A self-signed EdDSA JWT for the sidecar's identity. Never logged and
     /// never put in a message.
-    token: String,
+    pub(crate) token: String,
+}
+
+impl Target {
+    /// The project's URL, `<org url>/workspaces/<ws>/projects/<p>/code`
+    /// (§12.4). The slugs must have passed [`check_slug`].
+    pub(crate) fn project_url(&self, workspace: &str, project: &str) -> String {
+        format!(
+            "{}/workspaces/{workspace}/projects/{project}/code",
+            self.org_url
+        )
+    }
+
+    /// An [`HttpRemote`] for `project_url`, bounding each request at
+    /// `timeout` and carrying the token as `Authorization: Bearer`.
+    ///
+    /// This is the header `attach_identity(<config>, <project url>,
+    /// Some(<identity>))` would attach, minted for the server the profile
+    /// names. `attach_identity` itself mints for the apex it guesses by
+    /// removing the URL's first host label, which is wrong for a
+    /// single-tenant profile, and sends no header at all when minting fails
+    /// (§12.4, ListRemoteViews' token).
+    pub(crate) fn remote(
+        &self,
+        project_url: &str,
+        timeout: Duration,
+    ) -> Result<HttpRemote, SetupError> {
+        let config = HttpRemoteConfig::new()
+            .with_timeout(timeout)
+            .with_connect_timeout(timeout)
+            .with_header("Authorization", format!("Bearer {}", self.token));
+        HttpRemote::with_config(project_url, config).map_err(|_| {
+            SetupError::new(
+                Kind::Config,
+                format!(
+                    "a client for org '{}' on {} could not be built",
+                    self.org, self.server_url
+                ),
+            )
+        })
+    }
+
+    /// Puts a failed atomic.storage call into atomicd's own words (§12.10):
+    /// `what` names what was looked up, for `NOT_FOUND`, and `identity` is the
+    /// sidecar's identity's name.
+    pub(crate) fn describe(
+        &self,
+        identity: &str,
+        what: &str,
+        failure: RemoteFailure,
+    ) -> SetupError {
+        let Target {
+            server_url, org, ..
+        } = self;
+        match failure {
+            RemoteFailure::Auth => SetupError::new(
+                Kind::Auth,
+                format!(
+                    "atomic.storage at {server_url} refused identity '{identity}' for org '{org}'"
+                ),
+            ),
+            RemoteFailure::Offline => SetupError::new(
+                Kind::Offline,
+                format!(
+                    "atomic.storage at {server_url} could not be reached, for org '{org}' \
+                     as identity '{identity}'"
+                ),
+            ),
+            RemoteFailure::NotFound => SetupError::new(
+                Kind::NotFound,
+                format!("{what} was not found on {server_url}"),
+            ),
+            RemoteFailure::Other(text) => SetupError::new(
+                Kind::Remote,
+                format!(
+                    "atomic.storage at {server_url} refused the request: {}",
+                    self.scrub(&text)
+                ),
+            ),
+        }
+    }
+
+    /// `text` from atomic.storage or atomic-remote, made fit for a message:
+    /// the token scrubbed, every URL's userinfo removed, and cut to
+    /// [`MAX_REMOTE_TEXT_BYTES`] (§12.10).
+    pub(crate) fn scrub(&self, text: &str) -> String {
+        truncate(
+            &redact(&scrub_token(text, &self.token)),
+            MAX_REMOTE_TEXT_BYTES,
+        )
+        .to_owned()
+    }
+}
+
+/// Resolves the server, the org and the org URL from `config.toml`, and mints
+/// a token for `identity`, as the CLI's `build_client_with_org` does (see the
+/// module header). `config.toml` is only read. The listings and the clone
+/// both resolve through here (§12.4, §12.5).
+pub(crate) async fn resolve(identity: &SidecarIdentity) -> Result<Target, SetupError> {
+    let config_error = |message: String| SetupError::new(Kind::Config, message);
+    let config = GlobalConfig::load()
+        .map_err(|error| config_error(format!("config.toml could not be read: {error}")))?;
+    let (server, _) = config.resolve_server(None).map_err(config_error)?;
+    let server_url = server
+        .url
+        .clone()
+        .filter(|url| !url.is_empty())
+        .ok_or_else(|| config_error(NO_SERVER_URL.to_owned()))?;
+    check_server_url(&server_url)?;
+
+    let name = identity.name();
+    if let Some(bound) = server.identity.as_deref() {
+        if bound != name {
+            return Err(config_error(format!(
+                "the server profile is bound to identity '{bound}', but atomicd \
+                 authenticates as identity '{name}'; bind the profile to \
+                 '{name}', or start atomicd with --identity {bound}"
+            )));
+        }
+    }
+
+    let org = server
+        .default_org
+        .clone()
+        .filter(|org| !org.is_empty())
+        .unwrap_or_else(|| name.to_owned());
+    let org_url = server.org_base_url(&org).ok_or_else(|| {
+        config_error(format!(
+            "the URL of org '{org}' could not be built from the server profile's url"
+        ))
+    })?;
+
+    let token = atomic_remote::auth::token::get_token(&server_url, identity.identity())
+        .await
+        .map_err(|_| {
+            SetupError::new(
+                Kind::Auth,
+                format!("identity '{name}' has no usable key to authenticate to {server_url}"),
+            )
+        })?;
+    Ok(Target {
+        server_url,
+        org,
+        org_url,
+        token,
+    })
 }
 
 /// What a failed call to atomic.storage was, before it is put into words.
@@ -376,62 +526,6 @@ impl HostSetup {
         }
     }
 
-    /// Resolves the server, the org and the org URL from `config.toml`, and
-    /// mints a token for the sidecar's identity, as the CLI's
-    /// `build_client_with_org` does (see the module header). `config.toml` is
-    /// only read.
-    async fn resolve(&self) -> Result<Target, SetupError> {
-        let config_error = |message: String| SetupError::new(Kind::Config, message);
-        let config = GlobalConfig::load()
-            .map_err(|error| config_error(format!("config.toml could not be read: {error}")))?;
-        let (server, _) = config.resolve_server(None).map_err(config_error)?;
-        let server_url = server
-            .url
-            .clone()
-            .filter(|url| !url.is_empty())
-            .ok_or_else(|| config_error(NO_SERVER_URL.to_owned()))?;
-        check_server_url(&server_url)?;
-
-        let identity = self.identity.name();
-        if let Some(bound) = server.identity.as_deref() {
-            if bound != identity {
-                return Err(config_error(format!(
-                    "the server profile is bound to identity '{bound}', but atomicd \
-                     authenticates as identity '{identity}'; bind the profile to \
-                     '{identity}', or start atomicd with --identity {bound}"
-                )));
-            }
-        }
-
-        let org = server
-            .default_org
-            .clone()
-            .filter(|org| !org.is_empty())
-            .unwrap_or_else(|| identity.to_owned());
-        let org_url = server.org_base_url(&org).ok_or_else(|| {
-            config_error(format!(
-                "the URL of org '{org}' could not be built from the server profile's url"
-            ))
-        })?;
-
-        let token = atomic_remote::auth::token::get_token(&server_url, self.identity.identity())
-            .await
-            .map_err(|_| {
-                SetupError::new(
-                    Kind::Auth,
-                    format!(
-                        "identity '{identity}' has no usable key to authenticate to {server_url}"
-                    ),
-                )
-            })?;
-        Ok(Target {
-            server_url,
-            org,
-            org_url,
-            token,
-        })
-    }
-
     /// Runs `call`, bounded at the listing timeout, and puts a failure into
     /// atomicd's own words: `what` names what was looked up, for `NOT_FOUND`.
     async fn bounded<T, F>(&self, target: &Target, what: &str, call: F) -> Result<T, SetupError>
@@ -439,53 +533,21 @@ impl HostSetup {
         F: std::future::Future<Output = Result<T, RemoteError>>,
     {
         let outcome = tokio::time::timeout(self.timeout, call).await;
-        let Target {
-            server_url, org, ..
-        } = target;
         let identity = self.identity.name();
-        let failure = match outcome {
-            Ok(Ok(value)) => return Ok(value),
-            Ok(Err(error)) => classify(&error),
-            Err(_) => {
-                return Err(SetupError::new(
-                    Kind::Offline,
-                    format!(
-                        "atomic.storage at {server_url} did not answer within {} s, \
-                         for org '{org}' as identity '{identity}'",
-                        self.timeout.as_secs_f64()
-                    ),
-                ))
-            }
-        };
-        Err(match failure {
-            RemoteFailure::Auth => SetupError::new(
-                Kind::Auth,
-                format!(
-                    "atomic.storage at {server_url} refused identity '{identity}' for org '{org}'"
-                ),
-            ),
-            RemoteFailure::Offline => SetupError::new(
+        match outcome {
+            Ok(Ok(value)) => Ok(value),
+            Ok(Err(error)) => Err(target.describe(identity, what, classify(&error))),
+            Err(_) => Err(SetupError::new(
                 Kind::Offline,
                 format!(
-                    "atomic.storage at {server_url} could not be reached, for org '{org}' \
-                     as identity '{identity}'"
+                    "atomic.storage at {} did not answer within {} s, \
+                     for org '{}' as identity '{identity}'",
+                    target.server_url,
+                    self.timeout.as_secs_f64(),
+                    target.org
                 ),
-            ),
-            RemoteFailure::NotFound => SetupError::new(
-                Kind::NotFound,
-                format!("{what} was not found on {server_url}"),
-            ),
-            RemoteFailure::Other(text) => SetupError::new(
-                Kind::Remote,
-                format!(
-                    "atomic.storage at {server_url} refused the request: {}",
-                    truncate(
-                        &redact(&scrub_token(&text, &target.token)),
-                        MAX_REMOTE_TEXT_BYTES
-                    )
-                ),
-            ),
-        })
+            )),
+        }
     }
 
     /// The `StorageClient` for `target`'s org.
@@ -581,7 +643,7 @@ impl SetupService for HostSetup {
         &self,
         _request: Request<ListWorkspacesRequest>,
     ) -> Result<Response<ListWorkspacesResponse>, Status> {
-        let target = self.resolve().await?;
+        let target = resolve(&self.identity).await?;
         let client = Self::storage(&target)?;
         let what = format!("org '{}'", target.org);
         let mut workspaces: Vec<Workspace> = self
@@ -611,7 +673,7 @@ impl SetupService for HostSetup {
     ) -> Result<Response<ListProjectsResponse>, Status> {
         let workspace = request.into_inner().workspace;
         check_slug("workspace", &workspace)?;
-        let target = self.resolve().await?;
+        let target = resolve(&self.identity).await?;
         let client = Self::storage(&target)?;
         let what = format!("workspace '{workspace}' in org '{}'", target.org);
         let mut projects: Vec<Project> = self
@@ -637,27 +699,12 @@ impl SetupService for HostSetup {
         let ListRemoteViewsRequest { workspace, project } = request.into_inner();
         check_slug("workspace", &workspace)?;
         check_slug("project", &project)?;
-        let target = self.resolve().await?;
-        let project_url = format!(
-            "{}/workspaces/{workspace}/projects/{project}/code",
-            target.org_url
-        );
+        let target = resolve(&self.identity).await?;
+        let project_url = target.project_url(&workspace, &project);
         // The token minted for the server, as for the other listings. The
         // CLI's `view list --remote` gets the same header from
         // attach_identity, which falls back silently to sending none.
-        let config = HttpRemoteConfig::new()
-            .with_timeout(self.timeout)
-            .with_connect_timeout(self.timeout)
-            .with_header("Authorization", format!("Bearer {}", target.token));
-        let remote = HttpRemote::with_config(&project_url, config).map_err(|_| {
-            SetupError::new(
-                Kind::Config,
-                format!(
-                    "a client for org '{}' on {} could not be built",
-                    target.org, target.server_url
-                ),
-            )
-        })?;
+        let remote = target.remote(&project_url, self.timeout)?;
         let what = format!(
             "project '{project}' in workspace '{workspace}' of org '{}'",
             target.org

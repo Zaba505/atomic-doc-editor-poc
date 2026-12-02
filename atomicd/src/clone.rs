@@ -7,7 +7,8 @@
 //! 1. write the marker `<parent>/.<name>.atomicd-clone`, recording whether
 //!    the path already existed as an empty directory;
 //! 2. run the [`Cloner`], bounded by the clone timeout and cancelled by a
-//!    shutdown;
+//!    shutdown, then wait for any work it left running on the blocking pool
+//!    ([`Detached`]);
 //! 3. on success, check that the path is a working copy's root, register it
 //!    with [`register`], the function startup uses, remove the marker, and
 //!    only then move the phase to `READY`;
@@ -16,9 +17,9 @@
 //!    never following a symbolic link out of it), remove the marker, and move
 //!    the phase back to `UNCONFIGURED` with the reason.
 //!
-//! The clone itself sits behind the [`Cloner`] seam. This crate's only
-//! implementation, [`NotImplemented`], fails at once; SC19 provides the real
-//! one.
+//! The clone itself sits behind the [`Cloner`] seam. The sidecar's cloner is
+//! [`crate::host_clone::HostClone`], a port of the CLI's clone; tests put
+//! fakes there.
 
 use std::fmt;
 use std::future::Future;
@@ -46,9 +47,6 @@ pub const MARKER_EXISTED: &str = "existed=true\n";
 /// What the marker holds when the clone made the path, which cleanup then
 /// removes.
 pub const MARKER_CREATED: &str = "existed=false\n";
-
-/// The message [`NotImplemented`] fails with.
-pub const NOT_IMPLEMENTED: &str = "cloning isn't implemented yet";
 
 /// The message a clone stopped by a shutdown fails with.
 pub const INTERRUPTED: &str = "atomicd stopped during the clone";
@@ -189,6 +187,27 @@ impl ProgressReporter {
     }
 }
 
+/// Work a [`Cloner`] runs outside its own future, such as a step on the
+/// blocking pool, which dropping the future at the deadline or at a shutdown
+/// does not stop. The task waits for all of it to finish before it removes
+/// what the clone made, or registers it, so nothing is still writing into the
+/// path when it does.
+#[derive(Debug, Clone, Default)]
+pub struct Detached(Arc<tokio::sync::RwLock<()>>);
+
+impl Detached {
+    /// A guard to hold for as long as the detached work runs: move it into
+    /// the work, and drop it when the work is done.
+    pub async fn enter(&self) -> tokio::sync::OwnedRwLockReadGuard<()> {
+        self.0.clone().read_owned().await
+    }
+
+    /// Completes once every guard [`Detached::enter`] handed out is dropped.
+    async fn settled(&self) {
+        drop(self.0.write().await);
+    }
+}
+
 /// One clone, as a [`Cloner`] is asked to make it.
 #[derive(Debug)]
 pub struct CloneJob {
@@ -204,6 +223,8 @@ pub struct CloneJob {
     pub cancel: Cancel,
     /// Where progress is reported.
     pub progress: ProgressReporter,
+    /// What the cloner runs outside its future registers here.
+    pub detached: Detached,
 }
 
 /// Why a clone failed: a reason from §12.2's table and atomicd's own sentence
@@ -242,18 +263,6 @@ impl fmt::Display for CloneFailure {
 pub trait Cloner: Send + Sync {
     /// Makes the working copy, or says why it could not.
     async fn clone_working_copy(&self, job: CloneJob) -> Result<(), CloneFailure>;
-}
-
-/// The cloner the sidecar runs until SC19 provides the real one: it fails at
-/// once with `REASON_CLONE`.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct NotImplemented;
-
-#[tonic::async_trait]
-impl Cloner for NotImplemented {
-    async fn clone_working_copy(&self, _job: CloneJob) -> Result<(), CloneFailure> {
-        Err(CloneFailure::new(Reason::Clone, NOT_IMPLEMENTED))
-    }
 }
 
 /// Starts clones and owns their task.
@@ -387,7 +396,10 @@ async fn run(
         }
     };
 
-    // 2. The cloner, bounded by the deadline and stopped by a shutdown.
+    // 2. The cloner, bounded by the deadline and stopped by a shutdown. What
+    // it left running on the blocking pool finishes before anything below
+    // touches the path.
+    let detached = Detached::default();
     let job = CloneJob {
         choice,
         path: path.clone(),
@@ -396,8 +408,10 @@ async fn run(
         progress: ProgressReporter {
             setup: setup.clone(),
         },
+        detached: detached.clone(),
     };
     let outcome = bounded(cloner.clone_working_copy(job), deadline, timeout, cancel).await;
+    detached.settled().await;
 
     // 3. Register a finished clone.
     let failure: Failure = match outcome {
@@ -621,20 +635,18 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn not_implemented_fails_at_once_with_reason_clone() {
-        let setup = Arc::new(Setup::unconfigured(PathBuf::from("/w/p"), None));
-        let (_raise, cancel) = Cancel::new();
-        let job = CloneJob {
-            choice: Choice::default(),
-            path: PathBuf::from("/w/p"),
-            deadline: Instant::now(),
-            cancel,
-            progress: ProgressReporter { setup },
-        };
-        assert_eq!(
-            NotImplemented.clone_working_copy(job).await,
-            Err(CloneFailure::new(Reason::Clone, NOT_IMPLEMENTED))
-        );
+    async fn settling_waits_for_every_guard() {
+        let detached = Detached::default();
+        let guard = detached.enter().await;
+        let settling = tokio::spawn({
+            let detached = detached.clone();
+            async move { detached.settled().await }
+        });
+        tokio::task::yield_now().await;
+        // It can't finish while a guard is held.
+        assert!(!settling.is_finished());
+        drop(guard);
+        settling.await.unwrap();
     }
 
     #[tokio::test]

@@ -19,6 +19,7 @@ pub mod clone;
 pub mod config;
 pub mod daemon;
 pub mod health;
+pub mod host_clone;
 pub mod identity;
 pub mod log;
 pub mod mutation;
