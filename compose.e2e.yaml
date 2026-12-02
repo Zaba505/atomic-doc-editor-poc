@@ -6,10 +6,10 @@
 #
 # The command exits with the tests' status.
 #
-#   1. init replaces clone. It makes a throwaway identity and a local
-#      repository in two named volumes, from empty, on every run
-#      (deploy/clone/e2e-init.sh).
+#   1. init makes a throwaway identity and a local repository in two named
+#      volumes, from empty, on every run (deploy/atomic-cli/e2e-init.sh).
 #   2. atomicd, the sidecar, starts once init has succeeded, on those volumes.
+#      The working copy exists, so it starts READY and setup is skipped.
 #   3. e2e runs `go test -race -tags e2e -count=1 ./...` once the sidecar is
 #      healthy. The tests are internal/atomicrpc/e2e_test.go.
 #
@@ -17,8 +17,8 @@
 # has a network: the client reaches the sidecar over the socket volume. Only
 # the build needs the network.
 #
-# compose.yaml requires its variables even for the services this file
-# replaces, so set them as for `docker compose up`, in .env or the
+# compose.yaml requires its variables even for the editor and the mounts
+# this file replaces, so set them as for `docker compose up`, in .env or the
 # environment; deploy/compose.env.example will do. Only DOCEDIT_UID,
 # DOCEDIT_GID and DOCEDIT_WORKCOPY are used. Nothing here mounts
 # DOCEDIT_HOST_WORKSPACE, ATOMIC_HOST_CONFIG or any other host folder.
@@ -28,12 +28,11 @@
 # `docker compose -f compose.yaml -f compose.e2e.yaml logs init`.
 
 services:
-  clone: !reset null
   editor: !reset null
 
   init:
     build:
-      context: deploy/clone
+      context: deploy/atomic-cli
       target: e2e-init
     # Root only long enough to give the volumes to DOCEDIT_UID; the script
     # runs everything else as that user.
@@ -57,7 +56,9 @@ services:
         target: /atomic-config
 
   atomicd:
-    depends_on: !override
+    # compose.yaml's atomicd depends on nothing; here it needs init's
+    # repository first.
+    depends_on:
       init:
         condition: service_completed_successfully
     network_mode: none
