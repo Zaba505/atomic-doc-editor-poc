@@ -728,6 +728,22 @@ func TestSetupHomePhases(t *testing.T) {
 		require.Contains(t, w.Body.String(), `<main id="setup"><section id="progress"`)
 		require.Contains(t, w.Body.String(), "0 of 3 changes")
 		require.Equal(t, []string{"SetupState"}, f.callLog())
+
+		// Opened without the query, the panel still polls with the
+		// sidecar's choice, so a failure can select it again.
+		require.Contains(t, w.Body.String(), `hx-get="/setup/status?workspace=docs&amp;project=handbook&amp;view=main" hx-trigger="every 2s"`)
+	})
+
+	t.Run("a sidecar choice that breaks the rules isn't polled with", func(t *testing.T) {
+		t.Parallel()
+		f := unconfigured()
+		f.state = sidecar.State{
+			Phase:  sidecar.Cloning,
+			Choice: &sidecar.Choice{Workspace: "a/b", Project: "handbook", View: "main"},
+		}
+		w := serve(t, newSetupSite(t, f), http.MethodGet, "/setup?workspace=docs&project=handbook&view=dev", nil)
+		require.Equal(t, http.StatusOK, w.Code)
+		require.Contains(t, w.Body.String(), `hx-get="/setup/status?workspace=docs&amp;project=handbook&amp;view=dev" hx-trigger="every 2s"`)
 	})
 
 	t.Run("Ready answers 303 to the editor", func(t *testing.T) {

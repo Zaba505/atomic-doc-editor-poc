@@ -676,12 +676,17 @@ func changeCount64(n uint64) string {
 	return strconv.FormatUint(n, 10) + " changes"
 }
 
-// newProgress is s's progress panel, polling for c.
+// newProgress is s's progress panel, polling for s's choice, or for c when
+// s has none.
 func newProgress(s setup.State, c choice) *progressView {
-	pv := &progressView{StatusURL: statusURL(c), Workspace: c.Workspace, Project: c.Project, View: c.View}
-	if s.Choice != nil {
-		pv.Workspace, pv.Project, pv.View = s.Choice.Workspace, s.Choice.Project, s.Choice.View
+	// The sidecar's own choice wins, so a page opened without the query
+	// still polls with it: once a clone fails, the sidecar forgets it, and
+	// the poll's query is all that can select it again. One that breaks
+	// §12.10's rules is left out, since the poll would only answer 422.
+	if ch := s.Choice; ch != nil && validSlug(ch.Workspace) && validSlug(ch.Project) && validView(ch.View) {
+		c = choice{Workspace: ch.Workspace, Project: ch.Project, View: ch.View}
 	}
+	pv := &progressView{StatusURL: statusURL(c), Workspace: c.Workspace, Project: c.Project, View: c.View}
 	if s.Progress != nil {
 		pv.HasProgress = true
 		pv.Step = s.Progress.Step
