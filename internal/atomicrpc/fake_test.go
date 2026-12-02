@@ -16,6 +16,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/Zaba505/atomic-doc-editor-poc/internal/atomicpb"
+	"github.com/Zaba505/atomic-doc-editor-poc/internal/atomicpb/setuppb"
 	"github.com/Zaba505/atomic-doc-editor-poc/internal/atomicrpc"
 )
 
@@ -150,6 +151,50 @@ func (f fakeSync) PushChanges(ctx context.Context, req *atomicpb.PushChangesRequ
 	return f.push(ctx, req)
 }
 
+type fakeSetup struct {
+	setuppb.UnimplementedSetupServiceServer
+	state       func(context.Context, *setuppb.GetSetupStateRequest) (*setuppb.SetupState, error)
+	workspaces  func(context.Context, *setuppb.ListWorkspacesRequest) (*setuppb.ListWorkspacesResponse, error)
+	projects    func(context.Context, *setuppb.ListProjectsRequest) (*setuppb.ListProjectsResponse, error)
+	remoteViews func(context.Context, *setuppb.ListRemoteViewsRequest) (*setuppb.ListRemoteViewsResponse, error)
+	clone       func(context.Context, *setuppb.StartCloneRequest) (*setuppb.SetupState, error)
+}
+
+func (f fakeSetup) GetSetupState(ctx context.Context, req *setuppb.GetSetupStateRequest) (*setuppb.SetupState, error) {
+	if f.state == nil {
+		return nil, status.Error(codes.Unimplemented, "fake: GetSetupState")
+	}
+	return f.state(ctx, req)
+}
+
+func (f fakeSetup) ListWorkspaces(ctx context.Context, req *setuppb.ListWorkspacesRequest) (*setuppb.ListWorkspacesResponse, error) {
+	if f.workspaces == nil {
+		return nil, status.Error(codes.Unimplemented, "fake: ListWorkspaces")
+	}
+	return f.workspaces(ctx, req)
+}
+
+func (f fakeSetup) ListProjects(ctx context.Context, req *setuppb.ListProjectsRequest) (*setuppb.ListProjectsResponse, error) {
+	if f.projects == nil {
+		return nil, status.Error(codes.Unimplemented, "fake: ListProjects")
+	}
+	return f.projects(ctx, req)
+}
+
+func (f fakeSetup) ListRemoteViews(ctx context.Context, req *setuppb.ListRemoteViewsRequest) (*setuppb.ListRemoteViewsResponse, error) {
+	if f.remoteViews == nil {
+		return nil, status.Error(codes.Unimplemented, "fake: ListRemoteViews")
+	}
+	return f.remoteViews(ctx, req)
+}
+
+func (f fakeSetup) StartClone(ctx context.Context, req *setuppb.StartCloneRequest) (*setuppb.SetupState, error) {
+	if f.clone == nil {
+		return nil, status.Error(codes.Unimplemented, "fake: StartClone")
+	}
+	return f.clone(ctx, req)
+}
+
 // fakes is one fake sidecar: a server per service the client calls.
 type fakes struct {
 	daemon   fakeDaemon
@@ -157,6 +202,7 @@ type fakes struct {
 	mutation fakeMutation
 	views    fakeViews
 	sync     fakeSync
+	setup    fakeSetup
 }
 
 // sidecar is a running fake sidecar on a bufconn listener.
@@ -190,6 +236,7 @@ func serve(t *testing.T, f fakes) *sidecar {
 	atomicpb.RegisterRepositoryMutationServiceServer(srv, f.mutation)
 	atomicpb.RegisterViewServiceServer(srv, f.views)
 	atomicpb.RegisterSyncServiceServer(srv, f.sync)
+	setuppb.RegisterSetupServiceServer(srv, f.setup)
 
 	served := make(chan error, 1)
 	go func() { served <- srv.Serve(s.listener) }()

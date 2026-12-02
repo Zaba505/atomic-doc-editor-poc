@@ -1,5 +1,10 @@
-# The module buf reads: Atomic's gRPC contract, vendored verbatim from the
-# pinned commit. See third_party/atomic/README.md for how to move the pin.
+# The modules buf reads:
+#
+# - Atomic's gRPC contract, vendored verbatim from the pinned commit. See
+#   third_party/atomic/README.md for how to move the pin.
+# - atomicd's own setup service (docs/sidecar.md §12.2), which imports
+#   nothing from Atomic's contract.
 version: v2
 modules:
   - path: third_party/atomic/proto
+  - path: atomicd/proto

@@ -10,4 +10,10 @@
 // [Repo.Record], [Repo.CreateView] and [Repo.SwitchView], and [Repo.Push].
 // Failures come back as the editor's [repo.Error] vocabulary (§4.4), which
 // the editor and the web UI already speak.
+//
+// The setup calls, [Client.SetupState], [Client.Workspaces],
+// [Client.Projects], [Client.RemoteViews] and [Client.StartClone], speak to
+// atomicd's own setup service instead (§12.2), through the client generated
+// into internal/atomicpb/setuppb. They need no resolved repository, answer
+// in internal/setup's terms, and fail with a [setup.Error].
 package atomicrpc

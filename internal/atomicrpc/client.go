@@ -11,6 +11,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/Zaba505/atomic-doc-editor-poc/internal/atomicpb"
+	"github.com/Zaba505/atomic-doc-editor-poc/internal/atomicpb/setuppb"
 )
 
 // The contract version every call carries (sidecar design §4.2, SD7).
@@ -34,17 +35,28 @@ const (
 	opPush       = "push"
 )
 
+// The op of each setup call, as it appears in a [setup.Error].
+const (
+	opSetupState  = "setup state"
+	opWorkspaces  = "workspaces"
+	opProjects    = "projects"
+	opRemoteViews = "remote views"
+	opStartClone  = "start clone"
+)
+
 // Client calls the sidecar over Atomic's gRPC contract (sidecar design §4).
 //
 // It never sets a deadline of its own: every call ends when the caller's
 // context does, and one whose deadline passes fails with [repo.Timeout].
-// Every failed call returns a [*repo.Error].
+// Every failed call returns a [*repo.Error], except the setup calls
+// (sidecar design §12.8), which return a [*setup.Error].
 type Client struct {
 	daemon   atomicpb.DaemonServiceClient
 	query    atomicpb.RepositoryQueryServiceClient
 	mutation atomicpb.RepositoryMutationServiceClient
 	views    atomicpb.ViewServiceClient
 	sync     atomicpb.SyncServiceClient
+	setup    setuppb.SetupServiceClient
 
 	randomMu sync.Mutex // guards random, which need not be safe for concurrent use
 	random   io.Reader  // request IDs, for the calls that carry one
@@ -70,6 +82,7 @@ func New(conn grpc.ClientConnInterface, random io.Reader) (*Client, error) {
 		mutation: atomicpb.NewRepositoryMutationServiceClient(cc),
 		views:    atomicpb.NewViewServiceClient(cc),
 		sync:     atomicpb.NewSyncServiceClient(cc),
+		setup:    setuppb.NewSetupServiceClient(cc),
 		random:   random,
 	}, nil
 }

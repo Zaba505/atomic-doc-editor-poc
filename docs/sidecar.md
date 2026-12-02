@@ -897,12 +897,13 @@ verbatim (SD9).
 - **Rust:** `atomicd/build.rs` compiles it with `protox` and `tonic-build`, as libatomic compiles
   its own contract (`libatomic/build.rs`) [src], at the versions in Atomic's lockfile.
 - **Go:** `buf.yaml` gains the module `atomicd/proto`. `buf.gen.yaml` gains a managed override for
-  that module only, which sets `go_package` to
+  that module's files only, which sets `go_package` to
   `github.com/Zaba505/atomic-doc-editor-poc/internal/atomicpb/setuppb`. The existing plugins, with
   their `module=` option and `clean: true`, then write it to `internal/atomicpb/setuppb/`, so the
-  verify list's generated-code check covers it unchanged. UNVERIFIED that buf v2 applies a
-  per-module override this way; SC20 confirms it. If it doesn't, SC20 adds a second template and
-  extends the check in all four copies of the verify list.
+  verify list's generated-code check covers it unchanged. SC20 confirmed it with one template. The
+  override is restricted with `path: atomicd`, not `module:`: buf v2's `module` key takes a BSR
+  name (`registry/owner/name`), which neither local module has, while every file of the setup
+  module has a path starting `atomicd/` and every file of Atomic's contract one starting `atomic/`.
 
 ```proto
 syntax = "proto3";
