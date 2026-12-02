@@ -1145,8 +1145,8 @@ sidecar owns, not the call, so a client that disconnects or times out doesn't st
 `--insecure`, and all printing.
 
 - Every Atomic function the port calls is public, because the CLI is another crate [src]. What it
-  copies is the CLI's own helpers. SC19 settled the size: `atomicd/src/host_clone.rs` is 482 lines
-  of code, 652 with its comments, before its tests.
+  copies is the CLI's own helpers. SC19 settled the size: `atomicd/src/host_clone.rs` is 492 lines
+  of code, 673 with its comments, before its tests.
 - New dependencies: `atomic-config` and `atomic-objects`, at the pinned `rev`. Both are already in
   the lockfile through `atomic-remote` [src].
 

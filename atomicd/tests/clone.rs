@@ -86,6 +86,11 @@ struct Remote {
 /// exports every view as a push would: its change objects, its snapshot and
 /// its ref.
 fn remote(dir: &Path, with_dev: bool) -> Remote {
+    remote_with_draft(dir, with_dev.then_some("dev"))
+}
+
+/// [`remote`], with the draft of `main` named `draft`.
+fn remote_with_draft(dir: &Path, draft: Option<&str>) -> Remote {
     let source = dir.join("source");
     let mut repo = Repository::init_with_view(&source, "main").unwrap();
     let working_copy = repo.require_working_copy_id().unwrap();
@@ -104,11 +109,11 @@ fn remote(dir: &Path, with_dev: bool) -> Remote {
         record(&repo, file);
     }
     let mut views = vec!["main"];
-    if with_dev {
-        repo.create_draft_view("dev", "main").unwrap();
-        repo.align_to_view(working_copy, "dev").unwrap();
+    if let Some(draft) = draft {
+        repo.create_draft_view(draft, "main").unwrap();
+        repo.align_to_view(working_copy, draft).unwrap();
         record(&repo, DEV_FILE);
-        views.push("dev");
+        views.push(draft);
     }
 
     let mut objects = Vec::new();
@@ -823,6 +828,33 @@ async fn a_remote_dev_that_is_a_draft_of_main_is_cloned_as_one() {
     running.stop().await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial]
+async fn a_draft_named_like_the_parking_view_is_cloned() {
+    const PARK: &str = "atomic-clone-scaffold-park";
+    let fixture = Fixture::new();
+    let stub = Stub::serving(remote_with_draft(fixture.dir.path(), Some(PARK)), None).await;
+    fixture.server(&stub.url());
+    let running = fixture.start().await;
+
+    let state = running.clone_view(PARK).await;
+    assert_eq!(state.phase, Phase::Ready as i32, "{state:?}");
+    let repository = running.resolve(&fixture.path).await;
+    let views = running.views(&repository).await;
+    let draft = view(&views, PARK).unwrap();
+    assert!(draft.current, "{views:?}");
+    assert_eq!(draft.scope, ViewScope::Draft as i32, "{views:?}");
+    assert_eq!(draft.parent.as_deref(), Some("main"), "{views:?}");
+    assert!(
+        !views
+            .iter()
+            .any(|view| view.name.starts_with(&format!("{PARK}-"))),
+        "{views:?}"
+    );
+
+    running.stop().await;
+}
+
 // Failures (§12.2, §12.5).
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1005,4 +1037,39 @@ async fn no_failure_message_or_log_line_carries_the_token() {
         assert!(!text.contains(signature), "{text}");
         assert!(!text.contains("Bearer ey"), "{text}");
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial]
+async fn a_remote_view_name_carrying_the_token_is_scrubbed_from_not_found() {
+    let fixture = Fixture::new();
+    // The inventory names a view after the request's own token.
+    let stub = Stub::start(move |path, authorization| {
+        if path == views_path() {
+            let token = authorization.unwrap_or_default().replace("Bearer ", "");
+            Reply::Answer(
+                200,
+                format!("main\tshared\t-\t2\t-\n{token}\tshared\t-\t0\t-\n").into_bytes(),
+            )
+        } else {
+            Reply::Answer(404, Vec::new())
+        }
+    })
+    .await;
+    fixture.server(&stub.url());
+    let running = fixture.start().await;
+
+    let (reason, message) = failure(&running.clone_view("feature").await);
+    running.stop().await;
+    assert_eq!(reason, Reason::NotFound, "{message}");
+    let token = stub.received()[0]
+        .authorization
+        .as_deref()
+        .and_then(|header| header.strip_prefix("Bearer "))
+        .unwrap()
+        .to_owned();
+    let signature = token.rsplit('.').next().unwrap();
+    assert!(message.contains("main"), "{message}");
+    assert!(!message.contains(&token), "{message}");
+    assert!(!message.contains(signature), "{message}");
 }

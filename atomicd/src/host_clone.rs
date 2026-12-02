@@ -42,6 +42,9 @@
 //!   chosen view instead, so a remote with only `main` leaves no local `dev`
 //!   (R10); `reconcile_scaffold_view` still replaces a scaffold whose remote
 //!   counterpart is a draft or has a parent.
+//! - **The parking view never collides.** The CLI parks on the fixed name
+//!   `atomic-clone-scaffold-park`; the port lengthens it when a view being
+//!   cloned has that name, so such a view can still be cloned.
 //! - **Any failure fails the clone.** The CLI keeps a partial clone when a
 //!   change fails to save or apply, or `origin` can't be saved, and only
 //!   warns; atomicd removes it (design.md D15). Identity adoption, sidecar
@@ -93,7 +96,8 @@ pub const STEP_MATERIALIZING: &str = "materializing";
 pub const STEP_CONFIGURING: &str = "configuring";
 
 /// The temporary view the scaffold is parked on while it is replaced: the
-/// CLI's `SCAFFOLD_PARK_VIEW`.
+/// CLI's `SCAFFOLD_PARK_VIEW`. [`park_view_name`] lengthens it when a view
+/// being cloned already has this name.
 const SCAFFOLD_PARK_VIEW: &str = "atomic-clone-scaffold-park";
 
 /// The most of a local error's own text a `REASON_CLONE` message carries.
@@ -166,9 +170,11 @@ impl Port {
                 [] => "it has no views".to_owned(),
                 names => format!("its views are: {}", names.join(", ")),
             };
+            // The names are the remote's, so they are scrubbed of the token
+            // like any of its text.
             return Err(failure(
                 Reason::NotFound,
-                format!("view '{view}' is not on {what}; {have}"),
+                target.scrub(&format!("view '{view}' is not on {what}; {have}")),
             ));
         }
 
@@ -237,8 +243,9 @@ impl Port {
         // Apply the chain root to leaf, each view with its declared identity.
         self.check()?;
         self.report(STEP_APPLYING);
+        let park = park_view_name(&manifests);
         let outcomes =
-            apply_manifests(&mut repo, &manifests).map_err(local("applying the views"))?;
+            apply_manifests(&mut repo, &manifests, &park).map_err(local("applying the views"))?;
         let applied_views: HashSet<String> = outcomes
             .iter()
             .map(|outcome| outcome.view.clone())
@@ -262,7 +269,7 @@ impl Port {
             .map_err(local("saving the remote"))?;
         import_sidecars(&repo, &pack);
         self.verify_convergence(&repo, &remote, &applied_views)?;
-        remove_park_view(&mut repo);
+        remove_park_view(&mut repo, &park);
         if applied {
             build_indexes(&repo, working_copy, &path);
         }
@@ -547,6 +554,7 @@ fn change_union(manifests: &[ViewManifest]) -> Vec<Hash> {
 fn reconcile_scaffold_view(
     repo: &mut Repository,
     manifest: &ViewManifest,
+    park: &str,
 ) -> Result<(), RepositoryError> {
     if !repo.view_exists(&manifest.name)? {
         return Ok(());
@@ -561,10 +569,10 @@ fn reconcile_scaffold_view(
     // The current view can't be deleted: park on a temporary root first.
     let working_copy = repo.require_working_copy_id()?;
     if repo.desired_view_name(working_copy)? == manifest.name {
-        if !repo.view_exists(SCAFFOLD_PARK_VIEW)? {
-            repo.create_shared_view(SCAFFOLD_PARK_VIEW)?;
+        if !repo.view_exists(park)? {
+            repo.create_shared_view(park)?;
         }
-        repo.align_to_view(working_copy, SCAFFOLD_PARK_VIEW)?;
+        repo.align_to_view(working_copy, park)?;
     }
     // Shared views can't be deleted directly; demote first.
     if info.scope.is_shared() {
@@ -573,11 +581,23 @@ fn reconcile_scaffold_view(
     repo.delete_view(&manifest.name)
 }
 
+/// The parking view's name for cloning `manifests`: [`SCAFFOLD_PARK_VIEW`],
+/// lengthened until no view in the chain has it. A view of that name on the
+/// remote can then be cloned, and is never parked on or removed as the
+/// parking view. (A departure from the CLI, which uses the fixed name.)
+fn park_view_name(manifests: &[ViewManifest]) -> String {
+    let mut park = SCAFFOLD_PARK_VIEW.to_owned();
+    while manifests.iter().any(|manifest| manifest.name == park) {
+        park.push('-');
+    }
+    park
+}
+
 /// Removes the parking view, if one was made. A leftover is cosmetic.
-fn remove_park_view(repo: &mut Repository) {
-    if let Ok(true) = repo.view_exists(SCAFFOLD_PARK_VIEW) {
-        let _ = repo.set_view_scope(SCAFFOLD_PARK_VIEW, ViewScope::Draft);
-        if repo.delete_view(SCAFFOLD_PARK_VIEW).is_err() {
+fn remove_park_view(repo: &mut Repository, park: &str) {
+    if let Ok(true) = repo.view_exists(park) {
+        let _ = repo.set_view_scope(park, ViewScope::Draft);
+        if repo.delete_view(park).is_err() {
             tracing::warn!("the temporary parking view could not be removed");
         }
     }
@@ -587,10 +607,11 @@ fn remove_park_view(repo: &mut Repository) {
 fn apply_manifests(
     repo: &mut Repository,
     manifests: &[ViewManifest],
+    park: &str,
 ) -> Result<Vec<atomic_repository::ManifestApplyOutcome>, RepositoryError> {
     let mut outcomes = Vec::with_capacity(manifests.len());
     for manifest in manifests {
-        reconcile_scaffold_view(repo, manifest)?;
+        reconcile_scaffold_view(repo, manifest, park)?;
         outcomes.push(repo.apply_view_manifest(manifest)?);
     }
     Ok(outcomes)
@@ -671,6 +692,23 @@ mod tests {
         ] {
             assert_eq!(from_setup(SetupError::new(kind, "x")).reason, reason);
         }
+    }
+
+    #[test]
+    fn the_parking_view_never_takes_a_cloned_views_name() {
+        let manifest = |name: &str| ViewManifest {
+            name: name.to_owned(),
+            scope: ViewScope::Shared,
+            parent: None,
+            changes: Vec::new(),
+            state: atomic_core::types::Merkle::ZERO,
+        };
+        assert_eq!(park_view_name(&[manifest("main")]), SCAFFOLD_PARK_VIEW);
+        let taken = [
+            manifest(SCAFFOLD_PARK_VIEW),
+            manifest(&format!("{SCAFFOLD_PARK_VIEW}-")),
+        ];
+        assert_eq!(park_view_name(&taken), format!("{SCAFFOLD_PARK_VIEW}--"));
     }
 
     #[test]
