@@ -746,14 +746,39 @@ func TestSetupHomePhases(t *testing.T) {
 		require.Contains(t, w.Body.String(), `hx-get="/setup/status?workspace=docs&amp;project=handbook&amp;view=dev" hx-trigger="every 2s"`)
 	})
 
-	t.Run("Ready answers 303 to the editor", func(t *testing.T) {
+	t.Run("Ready runs the ready function, then answers 303 to the editor", func(t *testing.T) {
 		t.Parallel()
 		f := unconfigured()
 		f.state = sidecar.State{Phase: sidecar.Ready}
-		w := serve(t, newSetupSite(t, f), http.MethodGet, "/setup", nil)
+		h := newSetupSite(t, f)
+		w := serve(t, h, http.MethodGet, "/setup", nil)
 		require.Equal(t, http.StatusSeeOther, w.Code)
 		require.Equal(t, "/", w.Header().Get("Location"))
-		require.Zero(t, f.readyCalls())
+		require.Equal(t, 1, f.readyCalls())
+
+		// GET /setup is a page even for htmx, so it is a 303 there too.
+		w = serve(t, h, http.MethodGet, "/setup", htmx)
+		require.Equal(t, http.StatusSeeOther, w.Code)
+		require.Equal(t, "/", w.Header().Get("Location"))
+		require.Empty(t, w.Header().Get("HX-Redirect"))
+		require.Equal(t, 2, f.readyCalls())
+	})
+
+	t.Run("Ready with a ready function that fails shows it on the full page", func(t *testing.T) {
+		t.Parallel()
+		f := unconfigured()
+		f.state = sidecar.State{Phase: sidecar.Ready}
+		f.readyErr = errors.New("the remote origin of /work isn't an Atomic project URL")
+		for _, headers := range []map[string]string{nil, htmx} {
+			w := serve(t, newSetupSite(t, f), http.MethodGet, "/setup", headers)
+			require.Equal(t, http.StatusOK, w.Code)
+			require.Empty(t, w.Header().Get("Location"))
+			body := w.Body.String()
+			require.True(t, isFullPage(body))
+			require.Contains(t, body, "The project is cloned, but the editor couldn&#39;t open it.")
+			require.Contains(t, body, "the remote origin of /work isn&#39;t an Atomic project URL")
+			require.Contains(t, body, `hx-trigger="every 2s"`) // the poll tries again
+		}
 	})
 }
 
@@ -1015,4 +1040,92 @@ func TestSetupConcurrency(t *testing.T) {
 	}
 	require.Equal(t, 21, n)
 	require.Contains(t, f.callLog(), "StartClone docs/handbook/main")
+}
+
+// editorRoutes is one request to each of the editor's routes, as its page
+// sends them.
+func editorRoutes() []struct{ method, target string } {
+	return []struct{ method, target string }{
+		{http.MethodGet, "/"},
+		{http.MethodGet, "/files/README.md"},
+		{http.MethodPut, "/files/README.md"},
+		{http.MethodGet, "/tree"},
+		{http.MethodGet, "/changes"},
+		{http.MethodPost, "/changes"},
+		{http.MethodGet, "/views"},
+		{http.MethodPost, "/views"},
+		{http.MethodPut, "/views/current"},
+		{http.MethodGet, "/views/new"},
+		{http.MethodGet, "/push"},
+		{http.MethodPost, "/push"},
+	}
+}
+
+// TestSetupModeEditorRoutes is the editor's routes in setup mode (sidecar
+// design §12.8): a GET is a 303 to /setup, any other method a 409 saying
+// setup isn't finished, and none of them reaches the sidecar.
+func TestSetupModeEditorRoutes(t *testing.T) {
+	t.Parallel()
+
+	t.Run("GET is a 303 to /setup, anything else a 409", func(t *testing.T) {
+		t.Parallel()
+		f := unconfigured()
+		h := newSetupSite(t, f)
+		for _, c := range editorRoutes() {
+			name := c.method + " " + c.target
+			w := serve(t, h, c.method, c.target, nil)
+			requireSecurityHeaders(t, w.Header(), name)
+			if c.method == http.MethodGet {
+				require.Equal(t, http.StatusSeeOther, w.Code, name)
+				require.Equal(t, "/setup", w.Header().Get("Location"), name)
+				continue
+			}
+			require.Equal(t, http.StatusConflict, w.Code, name)
+			require.Contains(t, w.Body.String(), "setup isn&#39;t finished", name)
+			require.Empty(t, w.Header().Get("Location"), name)
+		}
+		require.Empty(t, f.callLog())
+		require.Zero(t, f.readyCalls())
+	})
+
+	t.Run("they sit behind the guards", func(t *testing.T) {
+		t.Parallel()
+		f := unconfigured()
+		h := newSetupSite(t, f)
+		for _, c := range editorRoutes() {
+			name := c.method + " " + c.target
+			w := send(t, h, withoutCookie(newRequest(t, c.method, c.target, nil)))
+			require.Equal(t, http.StatusForbidden, w.Code, name)
+			require.Contains(t, w.Body.String(), noSession, name)
+
+			r := newRequest(t, c.method, c.target, nil)
+			r.Host = "evil.example:" + testPort
+			require.Equal(t, http.StatusMisdirectedRequest, send(t, h, r).Code, name)
+		}
+		require.Empty(t, f.callLog())
+	})
+
+	t.Run("the printed link sets the session first", func(t *testing.T) {
+		t.Parallel()
+		f := unconfigured()
+		h := newSetupSite(t, f)
+		w := send(t, h, withoutCookie(newRequest(t, http.MethodGet, "/?"+tokenQuery(), nil)))
+		require.Equal(t, http.StatusSeeOther, w.Code)
+		require.Equal(t, "/", w.Header().Get("Location"))
+		require.Len(t, w.Result().Cookies(), 1)
+
+		// The cookie it set then reaches /setup through the editor's home.
+		w = serve(t, h, http.MethodGet, "/", nil)
+		require.Equal(t, http.StatusSeeOther, w.Code)
+		require.Equal(t, "/setup", w.Header().Get("Location"))
+		require.Empty(t, f.callLog())
+	})
+
+	t.Run("a change without htmx is still a 400", func(t *testing.T) {
+		t.Parallel()
+		f := unconfigured()
+		r := newRequest(t, http.MethodPost, "/changes", nil)
+		r.Header.Del("HX-Request")
+		require.Equal(t, http.StatusBadRequest, send(t, newSetupSite(t, f), r).Code)
+	})
 }

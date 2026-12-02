@@ -353,7 +353,7 @@ func TestPushRefusals(t *testing.T) {
 		{
 			name:    "RemoteNotFound",
 			refusal: &editor.Refusal{Reason: editor.RemoteNotFound, Message: "origin's project wasn't found", Atomic: pushAtomic(repo.RemoteNotFound)},
-			want:    "project not found, or not visible to the sidecar's identity (atomic.storage answers 404 for private projects). Check DOCEDIT_PROJECT_URL, and that the sidecar's identity is registered with atomic.storage; ATOMICD_IDENTITY picks which identity the sidecar uses.",
+			want:    "project not found, or not visible to the sidecar's identity (atomic.storage answers 404 for private projects). Check the working copy's origin, and that the sidecar's identity is registered with atomic.storage; ATOMICD_IDENTITY picks which identity the sidecar uses.",
 			absent:  []string{"atomic identity"},
 		},
 		{

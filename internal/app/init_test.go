@@ -5,6 +5,7 @@ import (
 	"maps"
 	"math/rand/v2"
 	"net"
+	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -29,10 +30,9 @@ import (
 )
 
 const (
-	// serviceProject is DOCEDIT_PROJECT_URL in every whole-service test,
-	// and serviceRemote its normalised form, which origin points at.
-	serviceProject = "https://tenant.atomic.storage/workspaces/w/projects/p"
-	serviceRemote  = serviceProject + "/code"
+	// serviceRemote is origin's URL in every whole-service test, in its
+	// normalised form: the project the editor shows.
+	serviceRemote = "https://tenant.atomic.storage/workspaces/w/projects/p/code"
 
 	// serviceAddr is the default DOCEDIT_ADDR the app listens on.
 	serviceAddr = "127.0.0.1:8443"
@@ -58,6 +58,55 @@ type serviceRun struct {
 	linkAddr string // the host:port the link names
 	proc     *bedrocktest.Process
 	status   <-chan bedrock.ExitStatus
+	sleeps   *sleeper
+	roots    *rootTracker
+}
+
+// sleeper is the Host's Sleep in the whole-service tests: it returns at
+// once, and records every pause it was asked for.
+type sleeper struct {
+	mu     sync.Mutex
+	pauses []time.Duration
+}
+
+func (s *sleeper) Sleep(ctx context.Context, d time.Duration) error {
+	s.mu.Lock()
+	s.pauses = append(s.pauses, d)
+	s.mu.Unlock()
+	return ctx.Err()
+}
+
+// Pauses is every pause asked for so far.
+func (s *sleeper) Pauses() []time.Duration {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.pauses)
+}
+
+// rootTracker is the Host's Roots: it opens roots on the real filesystem,
+// inside the test's directory, and keeps each one, so a test can see what
+// was opened and whether it was closed.
+type rootTracker struct {
+	mu    sync.Mutex
+	roots []*os.Root
+}
+
+func (r *rootTracker) OpenRoot(dir string) (*os.Root, error) {
+	root, err := app.OSRoots{}.OpenRoot(dir)
+	if err != nil {
+		return nil, err
+	}
+	r.mu.Lock()
+	r.roots = append(r.roots, root)
+	r.mu.Unlock()
+	return root, nil
+}
+
+// Opened is every root opened so far.
+func (r *rootTracker) Opened() []*os.Root {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.roots)
 }
 
 // serviceOptions change what startService starts.
@@ -101,14 +150,17 @@ func startService(t *testing.T, o serviceOptions) *serviceRun {
 	}
 	dialer := sidecar.serve(t)
 	conns := &connTracker{dialer: dialer}
+	sleeps := &sleeper{}
+	roots := &rootTracker{}
 
 	host := app.Host{
 		IPNetwork: th,
 		Files:     th.Filesystem(),
-		Roots:     app.OSRoots{},
+		Roots:     roots,
 		Sockets:   conns,
 		Random:    rand.NewChaCha8(serviceSeed()),
 		Now:       func() time.Time { return start },
+		Sleep:     sleeps.Sleep,
 	}
 	if o.host != nil {
 		o.host(&host)
@@ -116,7 +168,6 @@ func startService(t *testing.T, o serviceOptions) *serviceRun {
 
 	env := map[string]string{
 		"DOCEDIT_ATOMICD_SOCKET": serviceSocket,
-		"DOCEDIT_PROJECT_URL":    serviceProject,
 		"DOCEDIT_WORKDIR":        th.Path("work"),
 	}
 	maps.Copy(env, o.env)
@@ -140,6 +191,7 @@ func startService(t *testing.T, o serviceOptions) *serviceRun {
 	return &serviceRun{
 		th: th, sidecar: sidecar, dialer: dialer, conns: conns, env: env, start: start,
 		addr: addr, linkAddr: linkAddr, proc: proc, status: status,
+		sleeps: sleeps, roots: roots,
 	}
 }
 
@@ -271,13 +323,22 @@ func serviceToken(t *testing.T) string {
 var fingerprint = regexp.MustCompile(`^atomic-doc-editor: the certificate is self-signed and new each run, so your browser warns once; check that it shows SHA-256 ([0-9A-F]{2}:){31}[0-9A-F]{2}, then proceed$`)
 
 // requireStartupLines requires that stderr ends with exactly the two
-// startup lines, and that the token appears in the link and nowhere else.
+// startup lines of editing mode, and that the token appears in the link and
+// nowhere else.
 func requireStartupLines(t *testing.T, r *serviceRun, view string) {
+	t.Helper()
+	requireLink(t, r, "project "+serviceRemote+", view "+view)
+}
+
+// requireLink requires that stderr ends with exactly the two startup lines,
+// the link ending with mode in parentheses and the fingerprint, and that
+// the token appears in the link and nowhere else.
+func requireLink(t *testing.T, r *serviceRun, mode string) {
 	t.Helper()
 	lines := r.stderrLines(t)
 	require.GreaterOrEqual(t, len(lines), 2)
 	token := serviceToken(t)
-	require.Equal(t, "atomic-doc-editor: open https://"+r.linkAddr+"/?token="+token+"  (project "+serviceRemote+", view "+view+")", lines[len(lines)-2])
+	require.Equal(t, "atomic-doc-editor: open https://"+r.linkAddr+"/?token="+token+"  ("+mode+")", lines[len(lines)-2])
 	require.Regexp(t, fingerprint, lines[len(lines)-1])
 	require.Equal(t, 1, strings.Count(r.proc.Stderr(), token), "the token appears outside the link")
 }
@@ -299,14 +360,14 @@ func requireFailedStart(t *testing.T, r *serviceRun, code int, prefix string) {
 func TestInitSettingsErrors(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := startService(t, serviceOptions{
-			env:   map[string]string{"DOCEDIT_ADDR": "127.0.0.1:0"},
-			unset: []string{"DOCEDIT_PROJECT_URL", "DOCEDIT_ATOMICD_SOCKET"},
+			env:   map[string]string{"DOCEDIT_ADDR": "127.0.0.1:0", "DOCEDIT_SIDECAR_WAIT": "0s"},
+			unset: []string{"DOCEDIT_ATOMICD_SOCKET"},
 		})
 		st := r.exit(t)
 		require.Equal(t, 78, st.Code(), "exit cause: %v", st.Cause())
 
 		lines := r.stderrLines(t)
-		for _, name := range []string{"DOCEDIT_PROJECT_URL", "DOCEDIT_ADDR", "DOCEDIT_ATOMICD_SOCKET"} {
+		for _, name := range []string{"DOCEDIT_SIDECAR_WAIT", "DOCEDIT_ADDR", "DOCEDIT_ATOMICD_SOCKET"} {
 			require.True(t, slices.ContainsFunc(lines, func(l string) bool {
 				return strings.HasPrefix(l, "atomic-doc-editor: config "+name+":")
 			}), "no line names %s; stderr: %s", name, r.proc.Stderr())
@@ -340,69 +401,115 @@ func TestInitStarts(t *testing.T) {
 		r.listening(t)
 
 		require.Equal(t, startupMethods(), r.sidecar.Methods())
-		resolve := r.sidecar.Calls()[1].req.(*atomicpb.ResolveRepositoryRequest)
+		resolve := r.sidecar.Calls()[2].req.(*atomicpb.ResolveRepositoryRequest)
 		require.True(t, proto.Equal(&atomicpb.ResolveRepositoryRequest{Path: r.th.Path("work")}, resolve), "sent %v", resolve)
 		r.requireSocket(t)
 		requireStartupLines(t, r, "dev")
 		require.Len(t, r.stderrLines(t), 2, "a tested sidecar starts without a warning")
 
+		require.Empty(t, r.sleeps.Pauses(), "a sidecar that answers at once needs no pause")
+
 		made, open := r.conns.counts()
 		require.NotZero(t, made)
 		require.Equal(t, made, open, "the connection is closed before the service stops")
 
+		roots := r.roots.Opened()
+		require.Len(t, roots, 1)
 		r.stop(t)
 		r.requireClosed(t)
+		requireRootClosed(t, roots[0])
 	})
 }
 
+// requireRootClosed requires that root was closed.
+func requireRootClosed(t *testing.T, root *os.Root) {
+	t.Helper()
+	_, err := root.Stat(".")
+	require.ErrorIs(t, err, os.ErrClosed)
+}
+
 // TestInitVerifyConfigErrors is every exit-78 case of bootstrap.Verify,
-// through the whole app: each names its setting, and nothing listens.
+// through the whole app: each names DOCEDIT_WORKDIR, and nothing listens.
 func TestInitVerifyConfigErrors(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		sidecar func(th *humustest.Host, f *fakeSidecar)
-		setting string
 	}{
 		{"not a working copy", func(th *humustest.Host, f *fakeSidecar) {
 			f.root = th.Path("elsewhere")
-		}, "DOCEDIT_WORKDIR"},
+			f.workingCopy = th.Path("work")
+		}},
 		{"not the working copy's root", func(th *humustest.Host, f *fakeSidecar) {
 			f.resolveRoot = filepath.Dir(th.Path("work"))
-		}, "DOCEDIT_WORKDIR"},
-		{"origin is another project", func(_ *humustest.Host, f *fakeSidecar) {
-			f.origin = "https://tenant.atomic.storage/workspaces/w/projects/other/code"
-		}, "DOCEDIT_PROJECT_URL"},
-		{"origin isn't a project URL", func(_ *humustest.Host, f *fakeSidecar) {
-			f.origin = "https://example.com/elsewhere"
-		}, "DOCEDIT_PROJECT_URL"},
-		{"no remote named origin", func(_ *humustest.Host, f *fakeSidecar) {
-			f.remotes = []*atomicpb.RemoteInfo{{Name: "upstream", Url: serviceRemote, Default: true}}
-		}, "DOCEDIT_PROJECT_URL"},
-		{"no remotes at all", func(_ *humustest.Host, f *fakeSidecar) {
-			f.remotes = []*atomicpb.RemoteInfo{}
-		}, "DOCEDIT_PROJECT_URL"},
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			synctest.Test(t, func(t *testing.T) {
 				r := startService(t, serviceOptions{sidecar: tc.sidecar})
-				requireFailedStart(t, r, 78, "atomic-doc-editor: config "+tc.setting+": ")
+				requireFailedStart(t, r, 78, "atomic-doc-editor: config DOCEDIT_WORKDIR: ")
+				r.requireClosed(t)
+				require.Empty(t, r.roots.Opened())
+			})
+		})
+	}
+}
+
+// TestInitVerifyOriginErrors is a working copy whose origin is missing or
+// isn't a project URL: Init names the remote, not a setting, and exits 1.
+func TestInitVerifyOriginErrors(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		remotes []*atomicpb.RemoteInfo
+		prefix  string
+	}{
+		{"origin isn't a project URL", []*atomicpb.RemoteInfo{{Name: "origin", Url: "https://example.com/elsewhere", Default: true}}, "the remote origin of "},
+		{"no remote named origin", []*atomicpb.RemoteInfo{{Name: "upstream", Url: serviceRemote, Default: true}}, ""},
+		{"no remotes at all", []*atomicpb.RemoteInfo{}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r := startService(t, serviceOptions{sidecar: func(_ *humustest.Host, f *fakeSidecar) { f.remotes = tc.remotes }})
+				prefix := tc.prefix
+				if prefix == "" {
+					prefix = r.th.Path("work") + " has no remote named origin"
+				}
+				requireFailedStart(t, r, 1, "atomic-doc-editor: "+prefix)
+				require.NotContains(t, r.proc.Stderr(), "DOCEDIT_")
 				r.requireClosed(t)
 			})
 		})
 	}
 }
 
-// TestInitUnreachableSidecar is a sidecar that doesn't answer: Init names
-// DOCEDIT_ATOMICD_SOCKET, says the sidecar isn't answering, and exits 1.
+// TestInitShowsOriginsProject is a working copy of any project: the link
+// names origin's, whatever it is.
+func TestInitShowsOriginsProject(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const other = "https://tenant.atomic.storage/workspaces/w/projects/other/code"
+		r := startService(t, serviceOptions{sidecar: func(_ *humustest.Host, f *fakeSidecar) { f.origin = other }})
+		r.listening(t)
+		requireLink(t, r, "project "+other+", view dev")
+		r.stop(t)
+	})
+}
+
+// TestInitUnreachableSidecar is a sidecar that can't be dialled: Init tries
+// once, then once more after each one-second pause DOCEDIT_SIDECAR_WAIT
+// allows, names DOCEDIT_ATOMICD_SOCKET, says the sidecar isn't answering,
+// and exits 1.
 func TestInitUnreachableSidecar(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := startService(t, serviceOptions{
+			env:  map[string]string{"DOCEDIT_SIDECAR_WAIT": "3s"},
 			host: func(h *app.Host) { h.Sockets = failingDialer{} },
 		})
-		requireFailedStart(t, r, 1, "atomic-doc-editor: the sidecar isn't answering on DOCEDIT_ATOMICD_SOCKET ("+serviceSocket+"); check that atomicd is running: ")
+		requireFailedStart(t, r, 1, "atomic-doc-editor: the sidecar isn't answering on DOCEDIT_ATOMICD_SOCKET ("+serviceSocket+") after DOCEDIT_SIDECAR_WAIT (3s); check that atomicd is running: ")
 		require.Empty(t, r.sidecar.Calls())
+		require.Equal(t, []time.Duration{time.Second, time.Second, time.Second}, r.sleeps.Pauses())
 	})
 }
 

@@ -149,11 +149,27 @@ func New(s *humus.Setup, o Options) (http.Handler, error) {
 		hypermedia.NewRoute(http.MethodGet, Push, ui.pushConfirmView),
 		hypermedia.NewRoute(http.MethodPost, Push, ui.push),
 		hypermedia.NewRoute(http.MethodGet, Static, serveStatic(StaticFiles())),
+		// Setup is finished once the editor runs (sidecar design §12.8).
+		hypermedia.NewRoute(http.MethodGet, SetupHome, toEditor),
+		hypermedia.NewRoute(http.MethodGet, SetupProjects, toEditor),
+		hypermedia.NewRoute(http.MethodGet, SetupViews, toEditor),
+		hypermedia.NewRoute(http.MethodPost, SetupClone, toEditor),
+		hypermedia.NewRoute(http.MethodGet, SetupStatus, toEditor),
 	})
 	if err != nil {
 		return nil, err
 	}
 	return guard(o, site), nil
+}
+
+// toEditor answers a setup route once setup is finished: HX-Redirect to the
+// editor for htmx, so a poll from a setup page still open replaces the whole
+// page, and a 303 to it otherwise.
+func toEditor(w http.ResponseWriter, r *http.Request) error {
+	if isFragment(r) {
+		return redirect(w, Home.URL().String())
+	}
+	return seeOther(w, Home.URL().String())
 }
 
 // invalid is an ErrInvalidOptions naming what is wrong.

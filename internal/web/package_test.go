@@ -52,6 +52,7 @@ func TestPackageBoundary(t *testing.T) {
 		"WorkspaceField": true, "ProjectField": true, "ViewField": true, // the clone form's fields
 		"ErrNoSetup": true, "ErrInvalidOptions": true, "errNoAsset": true,
 		"errNoSession": true, "errNotHTMX": true, "errCrossOrigin": true,
+		"errSetupNotFinished": true,
 	}
 
 	names, err := fs.Glob(sources, "*.go")

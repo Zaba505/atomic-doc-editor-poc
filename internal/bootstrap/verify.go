@@ -44,22 +44,23 @@ type WorkingCopy interface {
 }
 
 // Verify checks, through the sidecar, that the working copy at w.Dir is an
-// Atomic working copy of exactly w.Project (sidecar design §4.5). It reads
-// only w.Dir (DOCEDIT_WORKDIR) and w.Project (DOCEDIT_PROJECT_URL), and it
-// never clones: the clone job does that before the editor starts (SD11).
+// Atomic working copy whose origin is an Atomic project URL (sidecar design
+// §4.5, as changed by §12.8). It reads only w.Dir (DOCEDIT_WORKDIR), and it
+// never clones: the sidecar does that during setup.
 //
 // It runs four steps in order, and a step that fails stops it:
 //
 //  1. GetCapabilities. An untested atomic or contract version, or a failed
 //     call, adds a warning and verification continues.
 //  2. ResolveRepository on w.Dir, whose root_path must be exactly w.Dir.
-//  3. ListRemotes, whose origin must be w.Project.
+//  3. ListRemotes, which must name an origin that [repo.ParseRemoteURL]
+//     accepts. That URL is Outcome.Project.
 //  4. ListViews, for Outcome.View and Outcome.Views.
 //
 // An error that a setting can fix is a *config.Error from
-// github.com/z5labs/bedrock/config, naming DOCEDIT_WORKDIR or
-// DOCEDIT_PROJECT_URL. Every other error is plain, with no *config.Error in
-// its chain.
+// github.com/z5labs/bedrock/config, naming DOCEDIT_WORKDIR. Every other
+// error is plain, with no *config.Error in its chain; that includes a
+// missing or unusable origin, which is the working copy's and no setting's.
 //
 // Outcome.Cloned is always false, so the push state starts as unknown on
 // every start (design D20). Verify sets no deadline of its own; ctx carries
@@ -70,8 +71,6 @@ func Verify(ctx context.Context, s Sidecar, w Want) (Outcome, error) {
 		return Outcome{}, errors.New("bootstrap: nil Sidecar")
 	case !filepath.IsAbs(w.Dir):
 		return Outcome{}, errors.New("bootstrap: Want.Dir isn't absolute")
-	case w.Project == (repo.ProjectURL{}):
-		return Outcome{}, errors.New("bootstrap: Want.Project is the zero ProjectURL")
 	}
 
 	// Step 1.
@@ -95,7 +94,8 @@ func Verify(ctx context.Context, s Sidecar, w Want) (Outcome, error) {
 	}
 
 	// Step 3.
-	if err := checkOrigin(ctx, wc, w); err != nil {
+	project, err := origin(ctx, wc, w.Dir)
+	if err != nil {
 		return Outcome{}, err
 	}
 
@@ -109,6 +109,7 @@ func Verify(ctx context.Context, s Sidecar, w Want) (Outcome, error) {
 	}
 	return Outcome{
 		Cloned:   false,
+		Project:  project,
 		View:     *views.CurrentView,
 		Views:    views,
 		Warnings: warnings,
@@ -134,27 +135,26 @@ func resolve(ctx context.Context, s Sidecar, dir string) (WorkingCopy, error) {
 	return wc, nil
 }
 
-// checkOrigin is step 3: origin must be the configured project. The raw
-// remote URL never reaches a message: a remote's URL is the parsed
-// [repo.ProjectURL], zero when the URL wasn't a project URL.
-func checkOrigin(ctx context.Context, wc WorkingCopy, w Want) error {
+// origin is step 3: the working copy's origin, which must be an Atomic
+// project URL. The raw remote URL never reaches a message: a remote's URL is
+// the parsed [repo.ProjectURL], zero when [repo.ParseRemoteURL] refused it.
+// Neither failure names a setting: no setting chooses the project any more
+// (sidecar design §12.8), so only the working copy's remote can be fixed.
+func origin(ctx context.Context, wc WorkingCopy, dir string) (repo.ProjectURL, error) {
 	remotes, err := wc.Remotes(ctx)
 	if err != nil {
-		return plainError("couldn't list the remotes of "+w.Dir, err)
+		return repo.ProjectURL{}, plainError("couldn't list the remotes of "+dir, err)
 	}
 	for _, rm := range remotes {
 		if rm.Name != "origin" {
 			continue
 		}
-		switch {
-		case rm.URL == (repo.ProjectURL{}):
-			return configError(settingProject, "the remote origin of "+w.Dir+" isn't an Atomic project URL; want "+w.Project.String(), nil)
-		case !rm.URL.Equal(w.Project):
-			return configError(settingProject, "the remote origin of "+w.Dir+" is "+rm.URL.String()+", not "+w.Project.String(), nil)
+		if rm.URL == (repo.ProjectURL{}) {
+			return repo.ProjectURL{}, plainError("the remote origin of "+dir+" isn't an Atomic project URL; the editor shows and pushes to origin, so it must name an atomic.storage project", nil)
 		}
-		return nil
+		return rm.URL, nil
 	}
-	return configError(settingProject, w.Dir+" has no remote named origin; the editor pushes to origin, which must be "+w.Project.String(), nil)
+	return repo.ProjectURL{}, plainError(dir+" has no remote named origin; the editor shows and pushes to origin, so the working copy needs one", nil)
 }
 
 // testedImplementation reports whether v, an implementation_version, is in

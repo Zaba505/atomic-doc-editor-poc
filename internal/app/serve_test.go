@@ -36,7 +36,7 @@ const serviceCookie = "__Host-docedit-8443"
 // The link and the fingerprint as Init prints them, each with the part a
 // client needs captured.
 var (
-	linkLine        = regexp.MustCompile(`^atomic-doc-editor: open (https://\S+)  \(project `)
+	linkLine        = regexp.MustCompile(`^atomic-doc-editor: open (https://\S+)  \(`)
 	fingerprintLine = regexp.MustCompile(`^atomic-doc-editor: the certificate is self-signed and new each run, so your browser warns once; check that it shows SHA-256 ((?:[0-9A-F]{2}:){31}[0-9A-F]{2}), then proceed$`)
 	bannerDiv       = regexp.MustCompile(`(?s)<div id="banner">(.*?)</div>`)
 )

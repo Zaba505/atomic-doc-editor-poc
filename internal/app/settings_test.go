@@ -18,8 +18,6 @@ import (
 	"github.com/Zaba505/atomic-doc-editor-poc/internal/app"
 )
 
-const projectURL = "https://acme.atomic.storage/workspaces/w/projects/p"
-
 // socket is DOCEDIT_ATOMICD_SOCKET in the fixture's environment.
 const socket = "/run/atomicd/atomicd.sock"
 
@@ -38,7 +36,6 @@ func newFixture(t *testing.T) fixture {
 		host:  h,
 		files: h.Filesystem(),
 		env: map[string]string{
-			"DOCEDIT_PROJECT_URL":    projectURL,
 			"DOCEDIT_WORKDIR":        h.Path("wc"),
 			"DOCEDIT_ATOMICD_SOCKET": socket,
 		},
@@ -105,9 +102,9 @@ func TestReadSettingsDefaults(t *testing.T) {
 	s, err := f.read(t, nil)
 	require.NoError(t, err)
 
-	require.Equal(t, projectURL+"/code", s.Project.String())
 	require.Equal(t, f.host.Path("wc"), s.WorkDir)
 	require.Equal(t, socket, s.Socket)
+	require.Equal(t, 60*time.Second, s.SidecarWait)
 	require.Equal(t, "127.0.0.1:8443", s.HTTP.Addr)
 	require.Equal(t, "8443", s.Port)
 	require.Equal(t, "127.0.0.1:8443", s.LinkAddr)
@@ -142,11 +139,12 @@ func TestReadSettingsReportsEveryProblem(t *testing.T) {
 		"DOCEDIT_ALLOW_UNSPECIFIED_ADDR": "maybe",
 		"DOCEDIT_MAX_FILE_BYTES":         "1023",
 		"DOCEDIT_RPC_TIMEOUT":            "0s",
+		"DOCEDIT_SIDECAR_WAIT":           "-1s",
 		"DOCEDIT_REQUEST_TIMEOUT":        "1500ms",
-	}, "DOCEDIT_PROJECT_URL")
+	})
 
 	requireNames(t, err,
-		"DOCEDIT_PROJECT_URL",
+		"DOCEDIT_SIDECAR_WAIT",
 		"DOCEDIT_WORKDIR",
 		"DOCEDIT_ATOMICD_SOCKET",
 		"DOCEDIT_ADDR",
@@ -266,16 +264,9 @@ func TestReadSettingsOneAtATime(t *testing.T) {
 			[]string{"", "yes", "on", "maybe"},
 		)
 	})
-	t.Run("PROJECT_URL", func(t *testing.T) {
-		t.Parallel()
-		checkOne(t, f, "DOCEDIT_PROJECT_URL",
-			nil,
-			[]string{"http://acme.atomic.storage/workspaces/w/projects/p", "https://u:pw@acme.atomic.storage/workspaces/w/projects/p"},
-		)
-	})
 	t.Run("timeouts", func(t *testing.T) {
 		t.Parallel()
-		for _, name := range []string{"DOCEDIT_RPC_TIMEOUT", "DOCEDIT_PUSH_TIMEOUT"} {
+		for _, name := range []string{"DOCEDIT_RPC_TIMEOUT", "DOCEDIT_PUSH_TIMEOUT", "DOCEDIT_SIDECAR_WAIT"} {
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
 				checkOne(t, f, name, []string{"1ns", "1h"}, []string{"0s", "-1s", "abc"})
@@ -296,13 +287,13 @@ func TestReadSettingsOneAtATime(t *testing.T) {
 		})
 	})
 
-	t.Run("PROJECT_URL error shows the expected shape", func(t *testing.T) {
+	t.Run("SIDECAR_WAIT error names it", func(t *testing.T) {
 		t.Parallel()
-		_, err := f.read(t, map[string]string{"DOCEDIT_PROJECT_URL": "https://acme.atomic.storage/not-a-project"})
-		requireNames(t, err, "DOCEDIT_PROJECT_URL")
-		require.Contains(t, err.Error(), "config DOCEDIT_PROJECT_URL: ")
-		require.Contains(t, err.Error(), "/workspaces/")
-		require.Contains(t, err.Error(), "/projects/")
+		for _, v := range []string{"0s", "-1s", "a minute"} {
+			_, err := f.read(t, map[string]string{"DOCEDIT_SIDECAR_WAIT": v})
+			requireNames(t, err, "DOCEDIT_SIDECAR_WAIT")
+			require.True(t, strings.HasPrefix(err.Error(), "config DOCEDIT_SIDECAR_WAIT: "), "%q: %v", v, err)
+		}
 	})
 
 	t.Run("set values are used", func(t *testing.T) {
@@ -312,6 +303,7 @@ func TestReadSettingsOneAtATime(t *testing.T) {
 			"DOCEDIT_ADDR":                "localhost:9000",
 			"DOCEDIT_MAX_FILE_BYTES":      "2048",
 			"DOCEDIT_RPC_TIMEOUT":         "10s",
+			"DOCEDIT_SIDECAR_WAIT":        "90s",
 			"DOCEDIT_REQUEST_TIMEOUT":     "2m",
 			"DOCEDIT_READ_HEADER_TIMEOUT": "3s",
 			"DOCEDIT_READ_TIMEOUT":        "4s",
@@ -326,6 +318,7 @@ func TestReadSettingsOneAtATime(t *testing.T) {
 		require.Equal(t, "localhost:9000", s.LinkAddr)
 		require.Equal(t, int64(2048), s.MaxFileBytes)
 		require.Equal(t, 10*time.Second, s.RPCTimeout)
+		require.Equal(t, 90*time.Second, s.SidecarWait)
 		require.Equal(t, 2*time.Minute, s.RequestTimeout)
 		require.Equal(t, 3*time.Second, s.HTTP.ReadHeaderTimeout)
 		require.Equal(t, 4*time.Second, s.HTTP.ReadTimeout)
@@ -380,9 +373,10 @@ func TestReadSettingsWriteTimeout(t *testing.T) {
 	})
 }
 
-// TestReadSettingsRemoved is sidecar design §6: the settings only the CLI
-// needed are no longer read, so setting one, even to a value that used to
-// be refused, has no effect and causes no error.
+// TestReadSettingsRemoved is sidecar design §6 and §12.8: the settings only
+// the CLI or the clone job needed, and DOCEDIT_PROJECT_URL, are no longer
+// read, so setting one, even to a value that used to be refused, has no
+// effect and causes no error.
 func TestReadSettingsRemoved(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
@@ -395,6 +389,7 @@ func TestReadSettingsRemoved(t *testing.T) {
 		"DOCEDIT_VIEW":          "a b",
 		"DOCEDIT_CLONE_TIMEOUT": "abc",
 		"DOCEDIT_CLI_TIMEOUT":   "-1s",
+		"DOCEDIT_PROJECT_URL":   "https://u:pw@acme.atomic.storage/not-a-project",
 	})
 	require.NoError(t, err)
 	require.Equal(t, want, got)

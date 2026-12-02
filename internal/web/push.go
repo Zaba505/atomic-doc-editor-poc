@@ -21,7 +21,7 @@ const (
 	rejectedPullText    = `Pull is out of scope here. First save and record every edit here (the changes panel must be empty; pull re-materializes the view and has no dirty-copy guard), then run "atomic pull" in a terminal, resolve, record, and Push again.`
 	rejectedEntriesText = "Before you pull, record or restore these files:"
 	authAdviceText      = ". The sidecar's identity must be registered with atomic.storage; ATOMICD_IDENTITY picks which identity the sidecar uses."
-	notFoundText        = "project not found, or not visible to the sidecar's identity (atomic.storage answers 404 for private projects). Check DOCEDIT_PROJECT_URL, and that the sidecar's identity is registered with atomic.storage; ATOMICD_IDENTITY picks which identity the sidecar uses."
+	notFoundText        = "project not found, or not visible to the sidecar's identity (atomic.storage answers 404 for private projects). Check the working copy's origin, and that the sidecar's identity is registered with atomic.storage; ATOMICD_IDENTITY picks which identity the sidecar uses."
 	offlineText         = "couldn't reach the remote; retry later. The working copy is unchanged; only recorded changes were involved."
 	pushFailedText      = "The push failed:"
 	noPushViewProblem   = "the form doesn't say which view to push; close it and open Push… again"

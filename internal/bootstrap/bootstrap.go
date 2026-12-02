@@ -1,10 +1,11 @@
-// Package bootstrap is the editor's startup check (sidecar design §4.5):
-// before it listens, the editor asks the sidecar whether the working
-// directory is an Atomic working copy of exactly the configured project.
+// Package bootstrap is the editor's check of the working copy (sidecar design
+// §4.5, as changed by §12.8): once the sidecar is Ready, the editor asks it
+// whether the working directory is an Atomic working copy with an origin,
+// and that origin is the project the editor shows.
 //
-// [Verify] never clones: a one-shot job does that before the editor starts
-// (SD11). Everything outside the process comes in as an argument: the
-// sidecar as a [Sidecar].
+// [Verify] never clones: the sidecar does that during setup (SD16 to SD19).
+// Everything outside the process comes in as an argument: the sidecar as a
+// [Sidecar].
 package bootstrap
 
 import (
@@ -13,23 +14,20 @@ import (
 	"github.com/Zaba505/atomic-doc-editor-poc/internal/repo"
 )
 
-// The settings a config error can name.
-const (
-	settingWorkDir = "DOCEDIT_WORKDIR"
-	settingProject = "DOCEDIT_PROJECT_URL"
-)
+// settingWorkDir is the one setting a config error can name.
+const settingWorkDir = "DOCEDIT_WORKDIR"
 
 // Want is the working copy the settings ask for.
 type Want struct {
-	Project repo.ProjectURL // DOCEDIT_PROJECT_URL
-	Dir     string          // DOCEDIT_WORKDIR, absolute and clean
+	Dir string // DOCEDIT_WORKDIR, absolute and clean
 }
 
 // Outcome is what [Verify] found.
 type Outcome struct {
-	Cloned   bool          // always false: the editor never clones (D20)
-	View     string        // the current view
-	Views    repo.ViewList // the local views
+	Cloned   bool            // always false: the editor never clones (D20)
+	Project  repo.ProjectURL // origin's URL: the project the editor shows
+	View     string          // the current view
+	Views    repo.ViewList   // the local views
 	Warnings []string
 }
 

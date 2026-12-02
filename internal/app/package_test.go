@@ -67,15 +67,15 @@ func exprString(t *testing.T, e ast.Expr) string {
 }
 
 // TestOnlyOSGoNamesTheOS checks that outside os.go no file names the OS
-// edge: crypto/rand, time.Now, os.OpenRoot, net.Dialer, host.IPNetwork{} or
-// host.OSFilesystem{}, and that no file at
+// edge: crypto/rand, time.Now, time.NewTimer, os.OpenRoot, net.Dialer,
+// host.IPNetwork{} or host.OSFilesystem{}, and that no file at
 // all reaches the process, the clock, the network or the real filesystem
 // directly. It covers this package only: the rest of the module is held to
 // the same rule by its own package tests and by review.
 func TestOnlyOSGoNamesTheOS(t *testing.T) {
 	t.Parallel()
 	osFile := map[string]bool{
-		"time.Now": true, "os.OpenRoot": true,
+		"time.Now": true, "time.NewTimer": true, "os.OpenRoot": true,
 		"host.IPNetwork": true, "host.OSFilesystem": true, "net.Dialer": true,
 	}
 	never := map[string]bool{
@@ -84,7 +84,7 @@ func TestOnlyOSGoNamesTheOS(t *testing.T) {
 		"os.Stat": true, "os.Lstat": true, "os.ReadDir": true, "os.MkdirAll": true, "os.Mkdir": true,
 		"os.Remove": true, "os.RemoveAll": true, "os.Rename": true, "os.DirFS": true,
 		"os.Args": true, "os.Exit": true, "os.Stdin": true, "os.Stdout": true, "os.Stderr": true,
-		"time.Since": true, "time.Sleep": true, "time.After": true, "time.NewTimer": true, "time.NewTicker": true,
+		"time.Since": true, "time.Sleep": true, "time.After": true, "time.NewTicker": true,
 		"net.Dial": true, "net.Listen": true, "exec.Command": true, "exec.CommandContext": true, "signal.Notify": true,
 		"filepath.Abs": true, "filepath.EvalSymlinks": true, "filepath.Walk": true, "filepath.WalkDir": true, "filepath.Glob": true,
 	}

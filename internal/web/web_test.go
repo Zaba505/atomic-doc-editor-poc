@@ -568,3 +568,35 @@ func TestTreeRefusal(t *testing.T) {
 		require.Contains(t, w.Header().Values("Vary"), "HX-Request")
 	})
 }
+
+// TestEditingModeSetupRoutes is the setup pages once the editor runs
+// (sidecar design §12.8): each sends the browser to the editor, with
+// HX-Redirect for htmx and a 303 otherwise.
+func TestEditingModeSetupRoutes(t *testing.T) {
+	t.Parallel()
+	h := newSite(t, &fakeEditor{})
+	for _, c := range []struct{ method, target string }{
+		{http.MethodGet, "/setup"},
+		{http.MethodGet, "/setup?workspace=docs"},
+		{http.MethodGet, "/setup/projects?workspace=docs"},
+		{http.MethodGet, "/setup/views?workspace=docs&project=handbook"},
+		{http.MethodGet, "/setup/status"},
+		{http.MethodPost, "/setup/clone"},
+	} {
+		name := c.method + " " + c.target
+		w := serve(t, h, c.method, c.target, nil)
+		if c.method == http.MethodGet {
+			require.Equal(t, http.StatusSeeOther, w.Code, name)
+			require.Equal(t, "/", w.Header().Get("Location"), name)
+		} else {
+			// Every change comes from htmx, so it gets HX-Redirect.
+			require.Equal(t, http.StatusOK, w.Code, name)
+			require.Equal(t, "/", w.Header().Get("HX-Redirect"), name)
+		}
+
+		w = serve(t, h, c.method, c.target, htmx)
+		require.Equal(t, http.StatusOK, w.Code, name)
+		require.Equal(t, "/", w.Header().Get("HX-Redirect"), name)
+		require.Empty(t, w.Header().Get("Location"), name)
+	}
+}
