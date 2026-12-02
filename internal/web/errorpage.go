@@ -50,7 +50,8 @@ func newAtomicErr(e *repo.Error) *atomicErr {
 //   - a *hypermedia.RequestError keeps its Status and shows only that
 //     status's text, never Err's, so a 404 doesn't tell a hidden path from a
 //     missing one (§4.2); the session's 403 also tells the user to open the
-//     link printed in the terminal;
+//     link printed in the terminal, and setup mode's 409 that setup isn't
+//     finished;
 //   - a *repo.Error, wrapped or not, is a 500 that shows atomic's message,
 //     stages and hint, with advice for its Kind;
 //   - anything else is a 500 that shows none of its text.
@@ -73,8 +74,11 @@ func ErrorPage(w http.ResponseWriter, r *http.Request, err error) error {
 		if reqErr.Status >= 400 && reqErr.Status <= 599 {
 			status = reqErr.Status
 		}
-		if errors.Is(reqErr, errNoSession) {
+		switch {
+		case errors.Is(reqErr, errNoSession):
 			view.Message = noSessionMessage
+		case errors.Is(reqErr, errSetupNotFinished):
+			view.Message = setupNotFinishedMessage
 		}
 	case errors.As(err, &atomic):
 		view.Atomic = newAtomicErr(atomic)

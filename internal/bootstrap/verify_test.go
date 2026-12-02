@@ -117,7 +117,7 @@ func (f *fakeSidecar) Views(ctx context.Context) (repo.ViewList, error) {
 
 func verifyWant(t *testing.T) bootstrap.Want {
 	t.Helper()
-	return bootstrap.Want{Project: mustURL(t, projectURL), Dir: verifyDir}
+	return bootstrap.Want{Dir: verifyDir}
 }
 
 // allSteps is every call Verify makes, in order.
@@ -161,7 +161,6 @@ func TestVerify_arguments(t *testing.T) {
 	}{
 		{"empty Dir", func(w *bootstrap.Want) { w.Dir = "" }},
 		{"relative Dir", func(w *bootstrap.Want) { w.Dir = "workspace/doc" }},
-		{"zero Project", func(w *bootstrap.Want) { w.Project = repo.ProjectURL{} }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -184,6 +183,7 @@ func TestVerify_success(t *testing.T) {
 
 	require.Equal(t, allSteps(), s.Calls())
 	require.False(t, out.Cloned)
+	require.Equal(t, projectURL, out.Project.String(), "the project is origin's, not backup's")
 	require.Equal(t, "main", out.View)
 	require.Equal(t, s.views, out.Views)
 	require.Empty(t, out.Warnings)
@@ -370,55 +370,59 @@ func TestVerify_step3(t *testing.T) {
 		{
 			name:    "no remotes",
 			remotes: func(*testing.T) []repo.Remote { return []repo.Remote{} },
-			msg:     verifyDir + " has no remote named origin; the editor pushes to origin, which must be " + projectURL,
+			msg:     verifyDir + " has no remote named origin; the editor shows and pushes to origin, so the working copy needs one",
 		},
 		{
 			name: "no origin",
 			remotes: func(t *testing.T) []repo.Remote {
 				return []repo.Remote{{Name: "upstream", URL: mustURL(t, projectURL), Default: true}}
 			},
-			msg: verifyDir + " has no remote named origin; the editor pushes to origin, which must be " + projectURL,
-		},
-		{
-			name: "origin is another project",
-			remotes: func(t *testing.T) []repo.Remote {
-				u, err := repo.ParseRemoteURL(rawOrigin)
-				require.NoError(t, err)
-				return []repo.Remote{{Name: "origin", URL: u}}
-			},
-			msg: "the remote origin of " + verifyDir + " is " + otherURL + ", not " + projectURL,
+			msg: verifyDir + " has no remote named origin; the editor shows and pushes to origin, so the working copy needs one",
 		},
 		{
 			name: "origin's URL is zero",
 			remotes: func(*testing.T) []repo.Remote {
 				return []repo.Remote{{Name: "origin"}}
 			},
-			msg: "the remote origin of " + verifyDir + " isn't an Atomic project URL; want " + projectURL,
+			msg: "the remote origin of " + verifyDir + " isn't an Atomic project URL; the editor shows and pushes to origin, so it must name an atomic.storage project",
 		},
 	} {
-		t.Run(tc.name+" names DOCEDIT_PROJECT_URL", func(t *testing.T) {
+		t.Run(tc.name+" names the remote, not a setting", func(t *testing.T) {
 			t.Parallel()
 			s := newFakeSidecar(t)
 			s.remotes = tc.remotes(t)
 			out, err := bootstrap.Verify(t.Context(), s, verifyWant(t))
-			msg := requireConfig(t, err, "DOCEDIT_PROJECT_URL")
-			require.Equal(t, tc.msg, msg)
-			require.Contains(t, msg, "origin")
-			require.NotContains(t, err.Error(), "s3cret")
-			require.NotContains(t, err.Error(), "user:")
+			requirePlain(t, err)
+			require.Equal(t, tc.msg, err.Error())
+			require.Contains(t, err.Error(), "origin")
+			require.NotContains(t, err.Error(), "DOCEDIT_")
 			require.Zero(t, out)
 			require.Equal(t, allSteps()[:3], s.Calls())
 		})
 	}
 
-	t.Run("origin in another normalised form matches", func(t *testing.T) {
+	t.Run("any project origin names is the project", func(t *testing.T) {
+		t.Parallel()
+		s := newFakeSidecar(t)
+		u, err := repo.ParseRemoteURL(rawOrigin)
+		require.NoError(t, err)
+		s.remotes = []repo.Remote{{Name: "origin", URL: u}}
+		out, err := bootstrap.Verify(t.Context(), s, verifyWant(t))
+		require.NoError(t, err)
+		require.Equal(t, otherURL, out.Project.String())
+		require.NotContains(t, out.Project.String(), "s3cret")
+		require.Equal(t, allSteps(), s.Calls())
+	})
+
+	t.Run("origin is normalised", func(t *testing.T) {
 		t.Parallel()
 		s := newFakeSidecar(t)
 		u, err := repo.ParseRemoteURL("https://TENANT.atomic.storage/workspaces/w/projects/p")
 		require.NoError(t, err)
 		s.remotes = []repo.Remote{{Name: "origin", URL: u}}
-		_, err = bootstrap.Verify(t.Context(), s, verifyWant(t))
+		out, err := bootstrap.Verify(t.Context(), s, verifyWant(t))
 		require.NoError(t, err)
+		require.Equal(t, projectURL, out.Project.String())
 		require.Equal(t, allSteps(), s.Calls())
 	})
 

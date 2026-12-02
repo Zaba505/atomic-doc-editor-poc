@@ -14,16 +14,18 @@ import (
 	"github.com/z5labs/bedrock"
 	"github.com/z5labs/bedrock/config"
 	"github.com/z5labs/humus/http/httpserver"
-
-	"github.com/Zaba505/atomic-doc-editor-poc/internal/repo"
 )
 
 // Settings are the editor's settings, read from the DOCEDIT_* environment
-// variables by [ReadSettings] (design §6, sidecar design §6).
+// variables by [ReadSettings] (design §6, sidecar design §6 and §12.8).
+//
+// No setting names the project: the sidecar's working copy holds it, and
+// its origin is the project the editor shows. DOCEDIT_PROJECT_URL is no
+// longer read, so a stack that still sets it starts all the same.
 type Settings struct {
-	Project        repo.ProjectURL     // DOCEDIT_PROJECT_URL
 	WorkDir        string              // DOCEDIT_WORKDIR: absolute and clean
 	Socket         string              // DOCEDIT_ATOMICD_SOCKET: absolute
+	SidecarWait    time.Duration       // DOCEDIT_SIDECAR_WAIT: how long startup waits for the sidecar to answer
 	MaxFileBytes   int64               // DOCEDIT_MAX_FILE_BYTES
 	RPCTimeout     time.Duration       // DOCEDIT_RPC_TIMEOUT
 	PushTimeout    time.Duration       // DOCEDIT_PUSH_TIMEOUT
@@ -92,9 +94,9 @@ func ReadSettings(ctx context.Context, env bedrock.Environment, files Files) (Se
 		http.MaxHeaderBytes = r.Get(config.Env(env, "DOCEDIT_MAX_HEADER_BYTES").Parse(strconv.Atoi).Default(1 << 20).Validate(httpserver.CheckMaxHeaderBytes))
 
 		return Settings{
-			Project:        r.Get(config.Env(env, "DOCEDIT_PROJECT_URL").Parse(repo.ParseProjectURL)),
 			WorkDir:        r.Get(config.Env(env, "DOCEDIT_WORKDIR").Parse(workDir(files))),
 			Socket:         r.Get(config.Env(env, "DOCEDIT_ATOMICD_SOCKET").Validate(checkAbsolute)),
+			SidecarWait:    r.Get(positive("DOCEDIT_SIDECAR_WAIT", 60*time.Second)),
 			MaxFileBytes:   r.Get(config.Env(env, "DOCEDIT_MAX_FILE_BYTES").Parse(config.ParseInt64).Default(1 << 20).Validate(checkFileBytes)),
 			RPCTimeout:     r.Get(positive("DOCEDIT_RPC_TIMEOUT", 60*time.Second)),
 			PushTimeout:    push.v,

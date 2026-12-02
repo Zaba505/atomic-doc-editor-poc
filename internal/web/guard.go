@@ -26,6 +26,13 @@ var errNotHTMX = errors.New("web: a request that changes something must come fro
 // errCrossOrigin is wrapped in the cross-origin check's 403 RequestError.
 var errCrossOrigin = errors.New("web: cross-origin request refused")
 
+// errSetupNotFinished is wrapped in the 409 RequestError setup mode answers
+// to a change sent to an editor route (sidecar design §12.8).
+var errSetupNotFinished = errors.New("web: setup isn't finished")
+
+// setupNotFinishedMessage is what that 409 tells the user.
+const setupNotFinishedMessage = "setup isn't finished"
+
 // noSessionMessage is what the session's 403 tells the user to do.
 const noSessionMessage = "open the link printed in the terminal where atomic-doc-editor is running"
 

@@ -34,6 +34,7 @@ func testHost(t *testing.T) Host {
 		Sockets:   noSockets{},
 		Random:    rand.NewChaCha8([32]byte{1}),
 		Now:       func() time.Time { return fixed },
+		Sleep:     func(context.Context, time.Duration) error { return nil },
 	}
 }
 
@@ -55,6 +56,7 @@ func TestHostCheck(t *testing.T) {
 		{"Sockets", func(h *Host) { h.Sockets = nil }},
 		{"Random", func(h *Host) { h.Random = nil }},
 		{"Now", func(h *Host) { h.Now = nil }},
+		{"Sleep", func(h *Host) { h.Sleep = nil }},
 	} {
 		t.Run("without "+tc.field, func(t *testing.T) {
 			t.Parallel()
@@ -69,7 +71,7 @@ func TestHostCheck(t *testing.T) {
 	t.Run("names every missing field at once", func(t *testing.T) {
 		t.Parallel()
 		err := Host{}.check()
-		require.EqualError(t, err, "app: host is missing IPNetwork, Files, Roots, Sockets, Random, Now")
+		require.EqualError(t, err, "app: host is missing IPNetwork, Files, Roots, Sockets, Random, Now, Sleep")
 	})
 
 	t.Run("fills in nothing", func(t *testing.T) {
@@ -85,6 +87,25 @@ func TestAcquire(t *testing.T) {
 	h, err := Acquire()
 	require.NoError(t, err)
 	require.Equal(t, OSSockets{}, h.Sockets)
+	require.NotNil(t, h.Sleep)
+}
+
+// TestOSSleep is the OS host's pause: it returns nil once d has passed, and
+// ctx's error at once when ctx ends first.
+func TestOSSleep(t *testing.T) {
+	t.Parallel()
+
+	t.Run("d passes", func(t *testing.T) {
+		t.Parallel()
+		require.NoError(t, OSSleep(t.Context(), time.Millisecond))
+	})
+
+	t.Run("ctx ends first", func(t *testing.T) {
+		t.Parallel()
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		require.ErrorIs(t, OSSleep(ctx, time.Hour), context.Canceled)
+	})
 }
 
 // TestOSSocketsDialUnix dials a socket that doesn't exist, in the test's

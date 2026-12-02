@@ -19,6 +19,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/Zaba505/atomic-doc-editor-poc/internal/atomicpb"
+	"github.com/Zaba505/atomic-doc-editor-poc/internal/atomicpb/setuppb"
 	"github.com/Zaba505/atomic-doc-editor-poc/internal/atomicrpc"
 )
 
@@ -73,7 +74,8 @@ type sidecarCall struct {
 // dev, whose origin is serviceRemote. Its status is the working copy's
 // files on disk compared with what was last recorded: README.md is modified
 // once its bytes differ from the recorded ones. Every field but the
-// recorded bytes is fixed before the server starts.
+// recorded bytes, the phase and the remotes is fixed before the server
+// starts; those three change only under mu.
 type fakeSidecar struct {
 	root string
 	// readme reads README.md from the working copy.
@@ -84,13 +86,46 @@ type fakeSidecar struct {
 	resolveRoot string
 	// origin is origin's URL; serviceRemote when "".
 	origin string
+	// workingCopy is GetSetupState's working_copy; root when "".
+	workingCopy string
+	// unavailable is how many GetSetupState calls answer UNAVAILABLE, as a
+	// sidecar still starting does, before one answers.
+	unavailable int
+
+	mu sync.Mutex
+	// phase is GetSetupState's phase; PHASE_READY when unspecified.
+	phase setuppb.Phase
 	// remotes, when not nil, replaces the one remote, origin, that
 	// ListRemotes answers.
-	remotes []*atomicpb.RemoteInfo
-
-	mu       sync.Mutex
+	remotes  []*atomicpb.RemoteInfo
 	recorded []byte // README.md's bytes as last recorded
 	calls    []sidecarCall
+}
+
+// setPhase changes the phase GetSetupState answers, as a clone finishing
+// does.
+func (f *fakeSidecar) setPhase(p setuppb.Phase) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.phase = p
+}
+
+// setRemotes changes what ListRemotes answers.
+func (f *fakeSidecar) setRemotes(remotes []*atomicpb.RemoteInfo) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.remotes = remotes
+}
+
+// count is how many calls of method the fake served.
+func (f *fakeSidecar) count(method string) int {
+	n := 0
+	for _, m := range f.Methods() {
+		if m == method {
+			n++
+		}
+	}
+	return n
 }
 
 // Calls is every call served so far, in order.
@@ -117,9 +152,10 @@ func (f *fakeSidecar) observe(ctx context.Context, req any, info *grpc.UnaryServ
 	return handler(ctx, req)
 }
 
-// startupMethods is every call a successful startup makes, in order.
+// startupMethods is every call a successful startup on a Ready sidecar
+// makes, in order.
 func startupMethods() []string {
-	return []string{"GetCapabilities", "ResolveRepository", "ListRemotes", "ListViews"}
+	return []string{"GetSetupState", "GetCapabilities", "ResolveRepository", "ListRemotes", "ListViews"}
 }
 
 func hashOf(b []byte) *atomicpb.Hash {
@@ -246,8 +282,11 @@ type fakeSync struct {
 }
 
 func (s fakeSync) ListRemotes(context.Context, *atomicpb.ListRemotesRequest) (*atomicpb.ListRemotesResponse, error) {
-	if s.f.remotes != nil {
-		return &atomicpb.ListRemotesResponse{Remotes: s.f.remotes}, nil
+	s.f.mu.Lock()
+	remotes := s.f.remotes
+	s.f.mu.Unlock()
+	if remotes != nil {
+		return &atomicpb.ListRemotesResponse{Remotes: remotes}, nil
 	}
 	url := s.f.origin
 	if url == "" {
@@ -268,6 +307,53 @@ func (fakeSync) PushChanges(context.Context, *atomicpb.PushChangesRequest) (*ato
 	}, nil
 }
 
+// The setup service.
+
+type fakeSetup struct {
+	setuppb.UnimplementedSetupServiceServer
+	f *fakeSidecar
+}
+
+// GetSetupState answers UNAVAILABLE for the first f.unavailable calls, then
+// the phase and the working copy.
+func (s fakeSetup) GetSetupState(context.Context, *setuppb.GetSetupStateRequest) (*setuppb.SetupState, error) {
+	s.f.mu.Lock()
+	n := 0
+	for _, c := range s.f.calls {
+		if c.method == "GetSetupState" {
+			n++
+		}
+	}
+	phase := s.f.phase
+	s.f.mu.Unlock()
+	if n <= s.f.unavailable {
+		return nil, status.Error(codes.Unavailable, "connection refused")
+	}
+	if phase == setuppb.Phase_PHASE_UNSPECIFIED {
+		phase = setuppb.Phase_PHASE_READY
+	}
+	wc := s.f.workingCopy
+	if wc == "" {
+		wc = s.f.root
+	}
+	res := &setuppb.SetupState{Phase: phase, WorkingCopy: wc}
+	if phase != setuppb.Phase_PHASE_UNCONFIGURED {
+		res.Choice = &setuppb.Choice{Workspace: "w", Project: "p", View: "dev"}
+	}
+	if phase == setuppb.Phase_PHASE_CLONING {
+		res.Progress = &setuppb.Progress{Step: "pulling", ChangesDone: 1, ChangesTotal: 2}
+	}
+	return res, nil
+}
+
+// ListWorkspaces answers one workspace, for the picker.
+func (fakeSetup) ListWorkspaces(context.Context, *setuppb.ListWorkspacesRequest) (*setuppb.ListWorkspacesResponse, error) {
+	return &setuppb.ListWorkspacesResponse{
+		Server:     &setuppb.Server{Url: "https://atomic.storage", Org: "tenant", Identity: "golden"},
+		Workspaces: []*setuppb.Workspace{{Slug: "w", Name: "W", Visibility: "private"}},
+	}, nil
+}
+
 // serve starts f on a bufconn listener and returns the dialer that reaches
 // it. The server stops when the test ends.
 func (f *fakeSidecar) serve(t *testing.T) *bufDialer {
@@ -279,6 +365,7 @@ func (f *fakeSidecar) serve(t *testing.T) *bufDialer {
 	atomicpb.RegisterRepositoryMutationServiceServer(srv, fakeMutation{f: f})
 	atomicpb.RegisterViewServiceServer(srv, fakeViews{})
 	atomicpb.RegisterSyncServiceServer(srv, fakeSync{f: f})
+	setuppb.RegisterSetupServiceServer(srv, fakeSetup{f: f})
 
 	served := make(chan error, 1)
 	go func() { served <- srv.Serve(listener) }()

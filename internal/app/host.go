@@ -3,12 +3,13 @@
 // wires every other package together into the HTTPS Service main runs.
 //
 // The Host is the one place where the real network, disk, sidecar socket,
-// random source and clock are named. os.go builds the OS-backed Host; every other
+// random source, clock and timer are named. os.go builds the OS-backed Host; every other
 // file, and every other package, takes those parts as arguments, so a test
 // passes in fakes and runs without the real machine.
 package app
 
 import (
+	"context"
 	"errors"
 	"io"
 	"os"
@@ -56,6 +57,11 @@ type Host struct {
 	// Now is the clock of the certificate's validity window and the
 	// editor. Only OSHost uses the wall clock.
 	Now func() time.Time
+	// Sleep pauses for d, or until ctx ends, whichever is first, and
+	// returns ctx's error in the second case. Startup pauses with it
+	// between two tries to reach the sidecar (sidecar design §12.8). Only
+	// OSHost uses a real timer.
+	Sleep func(ctx context.Context, d time.Duration) error
 }
 
 var (
@@ -84,6 +90,9 @@ func (h Host) check() error {
 	}
 	if h.Now == nil {
 		missing = append(missing, "Now")
+	}
+	if h.Sleep == nil {
+		missing = append(missing, "Sleep")
 	}
 	if len(missing) == 0 {
 		return nil

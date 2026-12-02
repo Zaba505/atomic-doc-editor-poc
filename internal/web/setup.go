@@ -7,6 +7,7 @@ import (
 	"html/template"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -90,10 +91,11 @@ type SetupClient interface {
 type SetupOptions struct {
 	Client SetupClient
 
-	// Ready is called by GET /setup/status once the sidecar is Ready. A nil
-	// error sends the browser to the editor; any other is shown to the user,
-	// escaped, and the next poll calls Ready again. It runs under the
-	// request's context.
+	// Ready is called by GET /setup and GET /setup/status once the sidecar
+	// is Ready. A nil error sends the browser to the editor; any other is
+	// shown to the user, escaped, and the next poll calls Ready again. It
+	// runs under the request's context, and may be called concurrently: it
+	// must make calls after the first success cheap.
 	Ready func(ctx context.Context) error
 
 	// RPCTimeout is the deadline of each call to Client.
@@ -158,7 +160,31 @@ func NewSetup(s *humus.Setup, o SetupOptions) (http.Handler, error) {
 	if err != nil {
 		return nil, err
 	}
-	return guard(Options{Port: o.Port, Token: o.Token, MaxFileBytes: o.MaxFileBytes}, site), nil
+	return guard(Options{Port: o.Port, Token: o.Token, MaxFileBytes: o.MaxFileBytes}, setupOnly{site: site}), nil
+}
+
+// setupOnly serves the setup pages and the static files from site, and
+// answers every other path, which is the editor's or nothing, as setup mode
+// does (sidecar design §12.8): a GET or HEAD with a 303 to /setup, and any
+// other method with a 409 saying setup isn't finished. It sits inside the
+// guard, so the session exchange of the printed link, GET /?token=, still
+// sets the cookie before anything redirects.
+type setupOnly struct {
+	site http.Handler
+}
+
+func (s setupOnly) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	p := r.URL.Path
+	if p == "/setup" || strings.HasPrefix(p, "/setup/") || strings.HasPrefix(p, "/static/") {
+		s.site.ServeHTTP(w, r)
+		return
+	}
+	if r.Method == http.MethodGet || r.Method == http.MethodHead {
+		// seeOther never fails.
+		_ = seeOther(w, SetupHome.URL().String())
+		return
+	}
+	errorPage(w, r, &hypermedia.RequestError{Status: http.StatusConflict, Err: errSetupNotFinished})
 }
 
 // invalidSetup is an ErrInvalidOptions naming what is wrong with
@@ -749,8 +775,8 @@ func seeOther(w http.ResponseWriter, to string) error {
 
 // home serves GET /setup[?workspace=<ws>[&project=<p>[&view=<v>]]]: the full
 // page. Unconfigured, it shows the last failure and the picker, with the
-// lists of the query's choice; Cloning, the progress panel; Ready, a 303 to
-// the editor.
+// lists of the query's choice; Cloning, the progress panel; Ready, the ready
+// function, then a 303 to the editor, or its failure.
 func (su *setupUI) home(w http.ResponseWriter, r *http.Request) error {
 	c, err := readChoice(r, 0)
 	if err != nil {
@@ -770,7 +796,10 @@ func (su *setupUI) fullPage(w http.ResponseWriter, r *http.Request, c choice) er
 		return su.page(w, status, setupPanel{Problem: p})
 	}
 	if s.Phase == setup.Ready {
-		return seeOther(w, Home.URL().String())
+		// The ready function runs here too, not only in the poll: the
+		// editor's routes send a browser in setup mode back to /setup, so
+		// a bare 303 to / would loop until a poll happened to switch.
+		return su.finish(w, r, s, c, true)
 	}
 	status, panel, err := su.panel(r.Context(), s, c)
 	if err != nil {
@@ -878,6 +907,15 @@ func (su *setupUI) status(w http.ResponseWriter, r *http.Request) error {
 		}
 		return su.answer(w, r, status, panel)
 	}
+	return su.finish(w, r, s, c, false)
+}
+
+// finish answers a request that found the sidecar Ready: it runs the ready
+// function and sends the browser to the editor, with HX-Redirect for an htmx
+// fragment request and a 303 otherwise. When the ready function fails, it
+// shows the failure in the progress panel instead, whose poll tries again.
+// full makes both answers the full page's: the page, and a 303.
+func (su *setupUI) finish(w http.ResponseWriter, r *http.Request, s setup.State, c choice, full bool) error {
 	if err := su.ready(r.Context()); err != nil {
 		pv := newProgress(s, c)
 		pv.ReadyProblem = &setupProblem{
@@ -886,9 +924,12 @@ func (su *setupUI) status(w http.ResponseWriter, r *http.Request) error {
 			Detail:  err.Error(),
 			Action:  &link{Label: "Retry", URL: statusURL(c)},
 		}
+		if full {
+			return su.page(w, http.StatusOK, setupPanel{Progress: pv})
+		}
 		return su.answer(w, r, http.StatusOK, setupPanel{Progress: pv})
 	}
-	if isFragment(r) {
+	if !full && isFragment(r) {
 		return redirect(w, Home.URL().String())
 	}
 	return seeOther(w, Home.URL().String())

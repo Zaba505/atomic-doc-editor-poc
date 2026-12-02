@@ -13,8 +13,8 @@ import (
 )
 
 // This file is the OS edge. It is the only non-test file in the module that
-// names crypto/rand, time.Now, os.OpenRoot, net.Dialer, host.IPNetwork{} or
-// host.OSFilesystem{}.
+// names crypto/rand, time.Now, time.NewTimer, os.OpenRoot, net.Dialer,
+// host.IPNetwork{} or host.OSFilesystem{}.
 
 var (
 	_ Files            = host.OSFilesystem{}
@@ -38,9 +38,22 @@ func (OSSockets) DialUnix(ctx context.Context, path string) (net.Conn, error) {
 	return (&net.Dialer{}).DialContext(ctx, "unix", path)
 }
 
+// OSSleep pauses for d on a real timer, or until ctx ends, whichever is
+// first, and returns ctx's error in the second case.
+func OSSleep(ctx context.Context, d time.Duration) error {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-t.C:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
 // OSHost returns the Host backed by the real machine: its network and
 // filesystem, os.OpenRoot, Unix sockets dialled with a net.Dialer,
-// crypto/rand.Reader and time.Now.
+// crypto/rand.Reader, time.Now and OSSleep.
 func OSHost() Host {
 	return Host{
 		IPNetwork: host.IPNetwork{},
@@ -49,6 +62,7 @@ func OSHost() Host {
 		Sockets:   OSSockets{},
 		Random:    rand.Reader,
 		Now:       time.Now,
+		Sleep:     OSSleep,
 	}
 }
 
