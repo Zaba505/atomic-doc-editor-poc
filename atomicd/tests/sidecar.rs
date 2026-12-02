@@ -29,7 +29,7 @@ use atomic_repository::{Repository, TrackingOptions};
 use atomicd::check::{
     effective_uid, CONTRACT_VERSION, CONTRACT_VERSION_KEY, VERSION_MISMATCH_PREFIX,
 };
-use atomicd::config::{self, ConfigError, ServeSettings, CONFIG_DIR_VAR};
+use atomicd::config::{self, ConfigError, ServeSettings, CONFIG_DIR_VAR, DEFAULT_CLONE_TIMEOUT};
 use atomicd::daemon::OTHER_REPOSITORY_MESSAGE;
 use atomicd::health::{connect, healthcheck, HEALTHCHECK_TIMEOUT};
 use atomicd::mutation::{AUTHOR_REFUSED, IDENTITY_REFUSED};
@@ -110,6 +110,7 @@ impl Fixture {
             socket: self.socket.clone(),
             repository: repository.to_path_buf(),
             identity: None,
+            clone_timeout: DEFAULT_CLONE_TIMEOUT,
         }
     }
 
@@ -624,11 +625,11 @@ async fn serve_refuses_a_relative_repository() {
 
 #[tokio::test]
 #[serial]
-async fn serve_refuses_a_repository_that_does_not_exist() {
+async fn serve_refuses_a_repository_whose_parent_does_not_exist() {
     let fixture = Fixture::new();
-    let missing = fixture.dir.path().join("missing");
+    let missing = fixture.dir.path().join("missing").join("repo");
     let error = server::bind(&fixture.settings_for(&missing)).err().unwrap();
-    assert!(matches!(error, StartError::RepositoryMissing));
+    assert!(matches!(error, StartError::RepositoryParentMissing));
     assert!(error.to_string().contains("--repository"), "{error}");
     assert_no_socket(&fixture.socket);
 }
@@ -639,6 +640,8 @@ async fn serve_refuses_a_directory_that_is_not_a_working_copy() {
     let fixture = Fixture::new();
     let plain = fixture.dir.path().join("plain");
     std::fs::create_dir(&plain).unwrap();
+    // Not empty: an empty directory starts the sidecar UNCONFIGURED.
+    std::fs::write(plain.join("notes.txt"), "hello\n").unwrap();
     let error = server::bind(&fixture.settings_for(&plain)).err().unwrap();
     assert!(matches!(error, StartError::NotARepositoryRoot(_)));
     assert!(error.to_string().contains("--repository"), "{error}");

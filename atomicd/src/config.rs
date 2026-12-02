@@ -7,6 +7,7 @@ use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::path::PathBuf;
+use std::time::Duration;
 
 use clap::{Parser, Subcommand};
 
@@ -16,6 +17,12 @@ pub const SOCKET_VAR: &str = "ATOMICD_SOCKET";
 pub const REPOSITORY_VAR: &str = "ATOMICD_REPOSITORY";
 /// The variable that stands in for `--identity`.
 pub const IDENTITY_VAR: &str = "ATOMICD_IDENTITY";
+/// The variable that stands in for `--clone-timeout`.
+pub const CLONE_TIMEOUT_VAR: &str = "ATOMICD_CLONE_TIMEOUT";
+/// How long a clone may take when neither `--clone-timeout` nor
+/// [`CLONE_TIMEOUT_VAR`] says: 900 s, the old `DOCEDIT_CLONE_TIMEOUT` default
+/// (docs/sidecar.md §12.3).
+pub const DEFAULT_CLONE_TIMEOUT: Duration = Duration::from_secs(900);
 /// Atomic's configuration directory. libatomic reads it itself; atomicd only
 /// refuses to start without it, so it never falls back to `$HOME/.atomic`.
 pub const CONFIG_DIR_VAR: &str = "ATOMIC_CONFIG_DIR";
@@ -34,13 +41,17 @@ pub enum Command {
 pub struct ServeSettings {
     /// Where the socket is bound.
     pub socket: PathBuf,
-    /// The root of the working copy served. Checked when the sidecar binds,
-    /// not here, because checking it reads the filesystem.
+    /// Where the working copy is, or will be once a clone has made it
+    /// (docs/sidecar.md §12.3). Inspected when the sidecar binds, not here,
+    /// because inspecting it reads the filesystem.
     pub repository: PathBuf,
     /// The name of the identity every record is signed with, or `None` for
     /// the store's default identity (docs/sidecar.md SD4). Loaded when the
     /// sidecar binds, not here, because loading it reads the store.
     pub identity: Option<String>,
+    /// How long one clone may take, from its start to its working copy being
+    /// registered (docs/sidecar.md §12.5).
+    pub clone_timeout: Duration,
 }
 
 /// The settings of `atomicd healthcheck`.
@@ -68,6 +79,8 @@ pub enum ConfigError {
     ConfigDirUnset,
     /// `--repository` is not an absolute path.
     RepositoryRelative,
+    /// `--clone-timeout` is not a positive whole number of seconds.
+    CloneTimeout,
 }
 
 impl fmt::Display for ConfigError {
@@ -85,6 +98,10 @@ impl fmt::Display for ConfigError {
             ConfigError::RepositoryRelative => write!(
                 f,
                 "--repository ({REPOSITORY_VAR}) must be an absolute path"
+            ),
+            ConfigError::CloneTimeout => write!(
+                f,
+                "--clone-timeout ({CLONE_TIMEOUT_VAR}) must be a positive whole number of seconds"
             ),
         }
     }
@@ -118,6 +135,10 @@ enum CliCommand {
         /// either, the store's default identity signs.
         #[arg(long, value_name = "NAME")]
         identity: Option<String>,
+        /// How many seconds a clone may take; 900 if unset. Stands in for
+        /// ATOMICD_CLONE_TIMEOUT.
+        #[arg(long, value_name = "SECONDS", allow_hyphen_values = true)]
+        clone_timeout: Option<String>,
     },
     /// Exit 0 only if the sidecar on the socket reports SERVING within 2 s.
     Healthcheck {
@@ -141,6 +162,7 @@ where
             socket,
             repository,
             identity,
+            clone_timeout,
         } => {
             let socket = setting(socket, env, "--socket", SOCKET_VAR)?;
             let repository = setting(repository, env, "--repository", REPOSITORY_VAR)?;
@@ -153,16 +175,36 @@ where
             if !repository.is_absolute() {
                 return Err(ConfigError::RepositoryRelative);
             }
+            let clone_timeout = match clone_timeout.filter(|value| !value.is_empty()) {
+                Some(value) => parse_seconds(&value)?,
+                None => match lookup(env, CLONE_TIMEOUT_VAR) {
+                    Some(value) => parse_seconds(&value.to_string_lossy())?,
+                    None => DEFAULT_CLONE_TIMEOUT,
+                },
+            };
             Ok(Command::Serve(ServeSettings {
                 socket,
                 repository,
                 identity,
+                clone_timeout,
             }))
         }
         CliCommand::Healthcheck { socket } => {
             let socket = setting(socket, env, "--socket", SOCKET_VAR)?;
             Ok(Command::Healthcheck(HealthcheckSettings { socket }))
         }
+    }
+}
+
+/// A positive whole number of seconds. Zero, a sign, a fraction or anything
+/// else is refused, naming the flag and the variable.
+fn parse_seconds(value: &str) -> Result<Duration, ConfigError> {
+    if value.is_empty() || !value.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(ConfigError::CloneTimeout);
+    }
+    match value.parse::<u64>() {
+        Ok(seconds) if seconds > 0 => Ok(Duration::from_secs(seconds)),
+        _ => Err(ConfigError::CloneTimeout),
     }
 }
 
@@ -214,6 +256,7 @@ mod tests {
                 socket: "/run/a.sock".into(),
                 repository: "/work/repo".into(),
                 identity: None,
+                clone_timeout: DEFAULT_CLONE_TIMEOUT,
             })
         );
     }
@@ -235,6 +278,7 @@ mod tests {
                 socket: "/run/b.sock".into(),
                 repository: "/work/other".into(),
                 identity: None,
+                clone_timeout: DEFAULT_CLONE_TIMEOUT,
             })
         );
     }
@@ -256,6 +300,7 @@ mod tests {
                 socket: "/run/flag.sock".into(),
                 repository: "/work/flag".into(),
                 identity: None,
+                clone_timeout: DEFAULT_CLONE_TIMEOUT,
             })
         );
     }
@@ -342,6 +387,67 @@ mod tests {
         .unwrap_err();
         assert!(matches!(error, ConfigError::RepositoryRelative));
         assert!(error.to_string().contains("--repository"));
+    }
+
+    fn clone_timeout_of(command: Command) -> Duration {
+        match command {
+            Command::Serve(settings) => settings.clone_timeout,
+            Command::Healthcheck(_) => panic!("not serve"),
+        }
+    }
+
+    #[test]
+    fn the_clone_timeout_comes_from_the_flag_or_the_variable() {
+        let args = ["--socket", "/run/a.sock", "--repository", "/work/repo"];
+
+        let command = serve(&args, &[(CONFIG_DIR_VAR, "/c")]).unwrap();
+        assert_eq!(clone_timeout_of(command), DEFAULT_CLONE_TIMEOUT);
+        assert_eq!(DEFAULT_CLONE_TIMEOUT, Duration::from_secs(900));
+
+        let mut with_flag = args.to_vec();
+        with_flag.extend_from_slice(&["--clone-timeout", "60"]);
+        let command = serve(&with_flag, &[(CONFIG_DIR_VAR, "/c")]).unwrap();
+        assert_eq!(clone_timeout_of(command), Duration::from_secs(60));
+
+        let command = serve(&args, &[(CONFIG_DIR_VAR, "/c"), (CLONE_TIMEOUT_VAR, "30")]).unwrap();
+        assert_eq!(clone_timeout_of(command), Duration::from_secs(30));
+
+        let command = serve(
+            &with_flag,
+            &[(CONFIG_DIR_VAR, "/c"), (CLONE_TIMEOUT_VAR, "30")],
+        )
+        .unwrap();
+        assert_eq!(clone_timeout_of(command), Duration::from_secs(60));
+
+        // An empty variable counts as unset, as for every other setting.
+        let command = serve(&args, &[(CONFIG_DIR_VAR, "/c"), (CLONE_TIMEOUT_VAR, "")]).unwrap();
+        assert_eq!(clone_timeout_of(command), DEFAULT_CLONE_TIMEOUT);
+    }
+
+    #[test]
+    fn a_clone_timeout_that_is_not_a_positive_number_names_its_flag_and_variable() {
+        let args = ["--socket", "/run/a.sock", "--repository", "/work/repo"];
+        for bad in [
+            "0",
+            "-5",
+            "abc",
+            "1.5",
+            "+3",
+            " 7",
+            "99999999999999999999999",
+        ] {
+            let mut with_flag = args.to_vec();
+            with_flag.extend_from_slice(&["--clone-timeout", bad]);
+            let from_flag = serve(&with_flag, &[(CONFIG_DIR_VAR, "/c")]).unwrap_err();
+            let from_var =
+                serve(&args, &[(CONFIG_DIR_VAR, "/c"), (CLONE_TIMEOUT_VAR, bad)]).unwrap_err();
+            for error in [from_flag, from_var] {
+                assert!(matches!(error, ConfigError::CloneTimeout), "{bad}: {error}");
+                let message = error.to_string();
+                assert!(message.contains("--clone-timeout"), "{message}");
+                assert!(message.contains(CLONE_TIMEOUT_VAR), "{message}");
+            }
+        }
     }
 
     #[test]
