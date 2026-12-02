@@ -131,6 +131,11 @@ func (c *Client) StartClone(ctx context.Context, ws, p, view string) (setup.Stat
 // setupState maps a SetupState response. A phase the editor does not know,
 // or a choice whose project URL [repo.ParseRemoteURL] refuses, is
 // [setup.Internal].
+//
+// A choice with an empty project URL is not refused: atomicd sends one
+// while Cloning, because it learns the URL only from the cloned working
+// copy's origin, and once Ready when that origin is missing. Its ProjectURL
+// is then the zero value.
 func setupState(op string, res *setuppb.SetupState) (setup.State, error) {
 	var s setup.State
 	switch res.GetPhase() {
@@ -146,9 +151,12 @@ func setupState(op string, res *setuppb.SetupState) (setup.State, error) {
 	s.WorkingCopy = res.GetWorkingCopy()
 	if res.Choice != nil {
 		ch := res.GetChoice()
-		u, err := projectURL(op, ch.GetProjectUrl())
-		if err != nil {
-			return setup.State{}, err
+		var u repo.ProjectURL
+		if ch.GetProjectUrl() != "" {
+			var err error
+			if u, err = projectURL(op, ch.GetProjectUrl()); err != nil {
+				return setup.State{}, err
+			}
 		}
 		s.Choice = &setup.Choice{
 			Workspace:  ch.GetWorkspace(),

@@ -52,7 +52,10 @@ type State struct {
 // working copy holds.
 type Choice struct {
 	Workspace, Project, View string
-	ProjectURL               repo.ProjectURL // the project's URL, from repo.ParseRemoteURL
+	// ProjectURL is the project's URL, from repo.ParseRemoteURL. It is the
+	// zero value while Cloning, because the sidecar reads it from the cloned
+	// working copy's origin, and once Ready if that origin is missing.
+	ProjectURL repo.ProjectURL
 }
 
 // Failure is why a clone failed. A failed clone is never an error of a

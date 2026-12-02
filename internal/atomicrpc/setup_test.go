@@ -30,16 +30,16 @@ func mustProjectURL(t *testing.T, s string) repo.ProjectURL {
 	return u
 }
 
-// cloningState is a SetupState in CLONING, with every field set.
+// cloningState is a SetupState in CLONING, as atomicd sends it: the choice's
+// project URL is empty until the working copy exists.
 func cloningState() *setuppb.SetupState {
 	return &setuppb.SetupState{
 		Phase:       setuppb.Phase_PHASE_CLONING,
 		WorkingCopy: "/workspace/doc",
 		Choice: &setuppb.Choice{
-			Workspace:  "Docs-WS",
-			Project:    "Hand_Book",
-			View:       "draft.2",
-			ProjectUrl: testProjectURL,
+			Workspace: "Docs-WS",
+			Project:   "Hand_Book",
+			View:      "draft.2",
 		},
 		Progress: &setuppb.Progress{Step: "applying changes", ChangesDone: 3, ChangesTotal: 7},
 	}
@@ -222,10 +222,9 @@ func TestClient_SetupState(t *testing.T) {
 			Phase:       setup.Cloning,
 			WorkingCopy: "/workspace/doc",
 			Choice: &setup.Choice{
-				Workspace:  "Docs-WS",
-				Project:    "Hand_Book",
-				View:       "draft.2",
-				ProjectURL: mustProjectURL(t, testProjectURL),
+				Workspace: "Docs-WS",
+				Project:   "Hand_Book",
+				View:      "draft.2",
 			},
 			Progress: &setup.Progress{Step: "applying changes", ChangesDone: 3, ChangesTotal: 7},
 		}, got)
@@ -236,16 +235,37 @@ func TestClient_SetupState(t *testing.T) {
 		s := serve(t, fakes{setup: fakeSetup{state: func(context.Context, *setuppb.GetSetupStateRequest) (*setuppb.SetupState, error) {
 			st := cloningState()
 			st.Phase = setuppb.Phase_PHASE_READY
+			st.Choice.ProjectUrl = testProjectURL
+			st.Progress = nil
+			return st, nil
+		}}})
+		got, err := s.client(t).SetupState(t.Context())
+		require.NoError(t, err)
+		require.Equal(t, setup.State{
+			Phase:       setup.Ready,
+			WorkingCopy: "/workspace/doc",
+			Choice: &setup.Choice{
+				Workspace:  "Docs-WS",
+				Project:    "Hand_Book",
+				View:       "draft.2",
+				ProjectURL: mustProjectURL(t, testProjectURL),
+			},
+		}, got)
+	})
+
+	t.Run("ready without an origin", func(t *testing.T) {
+		t.Parallel()
+		s := serve(t, fakes{setup: fakeSetup{state: func(context.Context, *setuppb.GetSetupStateRequest) (*setuppb.SetupState, error) {
+			st := cloningState()
+			st.Phase = setuppb.Phase_PHASE_READY
+			st.Choice = &setuppb.Choice{View: "main"}
 			st.Progress = nil
 			return st, nil
 		}}})
 		got, err := s.client(t).SetupState(t.Context())
 		require.NoError(t, err)
 		require.Equal(t, setup.Ready, got.Phase)
-		require.NotNil(t, got.Choice)
-		require.Equal(t, testProjectURL, got.Choice.ProjectURL.String())
-		require.Nil(t, got.Progress)
-		require.Nil(t, got.LastFailure)
+		require.Equal(t, &setup.Choice{View: "main"}, got.Choice)
 	})
 }
 
@@ -290,9 +310,9 @@ func TestClient_SetupState_unusableResponseIsInternal(t *testing.T) {
 			Phase:  setuppb.Phase_PHASE_READY,
 			Choice: &setuppb.Choice{Workspace: "w", Project: "p", View: "main", ProjectUrl: "http://user:secret@acme.atomic.storage/elsewhere"},
 		}},
-		{"empty project URL", &setuppb.SetupState{
+		{"project URL that is not https", &setuppb.SetupState{
 			Phase:  setuppb.Phase_PHASE_CLONING,
-			Choice: &setuppb.Choice{Workspace: "w", Project: "p", View: "main"},
+			Choice: &setuppb.Choice{Workspace: "w", Project: "p", View: "main", ProjectUrl: "http://acme.atomic.storage/workspaces/w/projects/p/code"},
 		}},
 	}
 	for _, tc := range tests {
@@ -450,12 +470,13 @@ func TestClient_StartClone(t *testing.T) {
 	s := serve(t, answeringSetup())
 	got, err := s.client(t).StartClone(t.Context(), "Docs-WS", "Hand_Book", "draft.2")
 	require.NoError(t, err)
+	// atomicd answers an accepted clone with CLONING and a choice whose
+	// project URL is still empty.
 	require.Equal(t, setup.Cloning, got.Phase)
 	require.Equal(t, &setup.Choice{
-		Workspace:  "Docs-WS",
-		Project:    "Hand_Book",
-		View:       "draft.2",
-		ProjectURL: mustProjectURL(t, testProjectURL),
+		Workspace: "Docs-WS",
+		Project:   "Hand_Book",
+		View:      "draft.2",
 	}, got.Choice)
 	require.Equal(t, &setup.Progress{Step: "applying changes", ChangesDone: 3, ChangesTotal: 7}, got.Progress)
 	// The slugs and the view are passed through unchanged.
