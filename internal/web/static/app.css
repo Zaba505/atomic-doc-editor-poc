@@ -491,3 +491,90 @@ body {
 .htmx-request.htmx-indicator {
   display: block;
 }
+
+/* The setup pages (sidecar design §12.8): the picker's three lists, one
+   above the other, the progress panel, and what the pages say. */
+#setup {
+  flex: 1;
+  overflow: auto;
+  padding: 1rem;
+  max-width: 48rem;
+}
+
+#setup h2 {
+  margin: 0 0 0.5rem;
+  font-size: 1.05em;
+}
+
+#setup .setup-step {
+  margin-bottom: 1.25rem;
+}
+
+#setup .setup-step:empty {
+  display: none;
+}
+
+#setup .choices {
+  margin: 0;
+  padding-left: 1.25rem;
+}
+
+#setup .choices a[aria-current="true"] {
+  font-weight: 600;
+}
+
+#setup .slug,
+#setup .command {
+  font-family: ui-monospace, monospace;
+  font-size: 0.9em;
+  color: #555;
+}
+
+#setup .command {
+  margin: 0.25rem 0;
+  padding: 0.4rem 0.6rem;
+  background: #f0f0f3;
+  border-radius: 4px;
+  white-space: pre-wrap;
+}
+
+#setup .setup-problem {
+  margin-bottom: 1rem;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid #d0d0d5;
+  border-radius: 4px;
+  background: #fff;
+}
+
+#setup .setup-problem.setup-alert {
+  border-color: #e0a3a3;
+  background: #fdecec;
+}
+
+#setup .setup-problem p {
+  margin: 0.25rem 0;
+}
+
+#setup .setup-problem .message {
+  font-weight: 600;
+}
+
+#setup .setup-clone fieldset {
+  margin: 0 0 0.5rem;
+  border: 1px solid #d0d0d5;
+  border-radius: 4px;
+}
+
+#setup .view-choice {
+  display: block;
+  padding: 0.15rem 0;
+}
+
+#setup .view-meta {
+  font-size: 0.9em;
+  color: #555;
+}
+
+#setup .setup-progress progress {
+  width: 100%;
+}

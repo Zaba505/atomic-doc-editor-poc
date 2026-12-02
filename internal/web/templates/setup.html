@@ -1,0 +1,118 @@
+{{define "setup-page" -}}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="htmx-config" content="{{.HTMXConfig}}">
+<title>Set up · atomic-doc-editor</title>
+<link rel="stylesheet" href="{{static "app.css"}}">
+<script src="{{static "htmx.min.js"}}"></script>
+</head>
+<body hx-history="false">
+<header id="header">
+<a class="brand" href="{{.HomeURL}}">atomic-doc-editor</a>
+<span class="project">setup: pick a project</span>
+</header>
+<div id="flash" aria-live="polite"></div>
+<main id="setup">{{template "setup-panel" .Panel}}</main>
+</body>
+</html>
+{{end}}
+
+{{define "setup-panel" -}}
+{{with .Problem}}{{template "setup-problem" .}}{{end}}
+{{- with .Progress}}{{template "setup-progress" .}}{{end}}
+{{- with .Picker}}{{template "setup-picker" .}}{{end}}
+{{- end}}
+
+{{define "setup-problem" -}}
+<div class="setup-problem{{if .Alert}} setup-alert{{end}}"{{if .Alert}} role="alert"{{end}}>
+<p class="message">{{.Message}}</p>
+{{- with .Detail}}
+<p class="detail">{{.}}</p>
+{{- end}}
+{{- with .Note}}
+<p class="note">{{.}}</p>
+{{- end}}
+{{- with .Command}}
+<pre class="command"><code>{{.}}</code></pre>
+{{- end}}
+{{- with .Action}}
+<p class="action"><a class="button" href="{{.URL}}">{{.Label}}</a></p>
+{{- end}}
+</div>
+{{- end}}
+
+{{define "setup-progress" -}}
+<section id="progress" class="setup-progress" hx-get="{{.StatusURL}}" hx-trigger="every 2s" hx-target="#setup" hx-swap="innerHTML">
+<h2>Cloning</h2>
+{{- with .Note}}
+<p class="note">{{.}}</p>
+{{- end}}
+{{- if .View}}
+<p class="choice">View <strong>{{.View}}</strong> of project <strong>{{.Project}}</strong> in workspace <strong>{{.Workspace}}</strong></p>
+{{- end}}
+{{- if .HasProgress}}
+<p class="step" role="status">{{.Step}}</p>
+<p class="changes">{{.Done}} of {{.Total}} changes</p>
+<progress max="{{.Total}}" value="{{.Done}}"></progress>
+{{- else}}
+<p class="step" role="status">Starting…</p>
+{{- end}}
+{{- with .ReadyProblem}}{{template "setup-problem" .}}{{end}}
+</section>
+{{- end}}
+
+{{define "setup-picker" -}}
+<div class="setup-picker">
+{{- with .Failure}}{{template "setup-problem" .}}{{end}}
+<section id="workspaces" class="setup-step">
+<h2>Workspace</h2>
+{{- with .Workspaces.Problem}}{{template "setup-problem" .}}{{end}}
+{{- with .Workspaces.Items}}
+<ul class="choices">
+{{- range .}}
+<li><a href="{{.PageURL}}" hx-get="{{.FetchURL}}" hx-target="#projects" hx-swap="outerHTML" hx-push-url="{{.PageURL}}"{{if .Current}} aria-current="true"{{end}}>{{.Name}}</a> <code class="slug">{{.Slug}}</code></li>
+{{- end}}
+</ul>
+{{- end}}
+</section>
+{{with .Projects}}{{template "setup-projects" .}}{{else}}<section id="projects" class="setup-step"></section>{{end}}
+</div>
+{{- end}}
+
+{{define "setup-projects" -}}
+<section id="projects" class="setup-step">
+<h2>Project in workspace {{.Workspace}}</h2>
+{{- with .Problem}}{{template "setup-problem" .}}{{end}}
+{{- with .Items}}
+<ul class="choices">
+{{- range .}}
+<li><a href="{{.PageURL}}" hx-get="{{.FetchURL}}" hx-target="#views" hx-swap="outerHTML" hx-push-url="{{.PageURL}}"{{if .Current}} aria-current="true"{{end}}>{{.Name}}</a> <code class="slug">{{.Slug}}</code></li>
+{{- end}}
+</ul>
+{{- end}}
+{{with .Views}}{{template "setup-views" .}}{{else}}<section id="views" class="setup-step"></section>{{end}}
+</section>
+{{- end}}
+
+{{define "setup-views" -}}
+<section id="views" class="setup-step">
+<h2>View of project {{.Project}}</h2>
+{{- with .Problem}}{{template "setup-problem" .}}{{end}}
+{{- if .Options}}
+<form class="setup-clone" hx-post="{{.CloneURL}}" hx-target="#setup" hx-swap="innerHTML" hx-disabled-elt="find button">
+<input type="hidden" name="workspace" value="{{.Workspace}}">
+<input type="hidden" name="project" value="{{.Project}}">
+<fieldset>
+<legend>Pick the view to clone</legend>
+{{- range .Options}}
+<label class="view-choice"><input type="radio" name="view" value="{{.Name}}" required{{if .Checked}} checked{{end}}> {{.Name}}{{if .Default}} (project default){{end}} <span class="view-meta">{{.Scope}}{{with .Parent}} ← {{.}}{{end}} · {{.Changes}}</span></label>
+{{- end}}
+</fieldset>
+<button type="submit" class="clone">Clone</button>
+</form>
+{{- end}}
+</section>
+{{- end}}

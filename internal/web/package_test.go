@@ -31,7 +31,8 @@ var sources embed.FS
 //   - it never names slog.Default, slog.SetDefault or package log;
 //   - it has no init function;
 //   - its package-level vars are only the embed.FS, §5.1's typed paths and
-//     query parameters, and sentinel errors.
+//     query parameters, the setup pages' (sidecar design §12.8), and sentinel
+//     errors.
 func TestPackageBoundary(t *testing.T) {
 	t.Parallel()
 	banned := map[string]bool{
@@ -46,6 +47,9 @@ func TestPackageBoundary(t *testing.T) {
 		"AllViews": true, "Switched": true, "Closed": true,
 		"Content": true, "Base": true, "View": true, "Message": true, // the editor's and record form's fields
 		"NewView": true, "From": true, "To": true, "OpenField": true, "ViewName": true, "SwitchToIt": true, // the view forms' path and fields
+		"SetupHome": true, "SetupProjects": true, "SetupViews": true, "SetupClone": true, "SetupStatus": true, // the setup pages' paths
+		"WorkspaceParam": true, "ProjectParam": true, "ViewParam": true, // the setup pages' query parameters
+		"WorkspaceField": true, "ProjectField": true, "ViewField": true, // the clone form's fields
 		"ErrNoSetup": true, "ErrInvalidOptions": true, "errNoAsset": true,
 		"errNoSession": true, "errNotHTMX": true, "errCrossOrigin": true,
 	}
@@ -143,6 +147,16 @@ func TestEditorInterface(t *testing.T) {
 	push, ok := typ.MethodByName("Push")
 	require.True(t, ok)
 	require.Equal(t, reflect.TypeFor[func(context.Context, editor.PushRequest) (editor.Pushed, error)](), push.Type)
+}
+
+func TestSetupOptionsFields(t *testing.T) {
+	t.Parallel()
+	typ := reflect.TypeFor[web.SetupOptions]()
+	var fields []string
+	for i := range typ.NumField() {
+		fields = append(fields, typ.Field(i).Name)
+	}
+	require.Equal(t, []string{"Client", "Ready", "RPCTimeout", "Port", "Token", "MaxFileBytes"}, fields)
 }
 
 func TestOptionsFields(t *testing.T) {
