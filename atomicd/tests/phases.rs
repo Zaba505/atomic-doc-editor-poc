@@ -456,6 +456,53 @@ async fn a_directory_inside_a_working_copy_stops_the_sidecar() {
 
 #[tokio::test]
 #[serial]
+async fn a_link_to_an_empty_directory_or_to_nothing_stops_the_sidecar() {
+    let fixture = Fixture::new();
+    let elsewhere = fixture.dir.path().join("elsewhere");
+    symlink(&elsewhere, &fixture.path).unwrap();
+    assert_refused(&fixture);
+    std::fs::create_dir(&elsewhere).unwrap();
+    assert_refused(&fixture);
+    // Nothing was created or removed through the link.
+    assert_empty_dir(&elsewhere);
+}
+
+#[tokio::test]
+#[serial]
+async fn a_link_to_a_working_copy_starts_ready_as_before() {
+    let fixture = Fixture::new();
+    let elsewhere = fixture.dir.path().join("elsewhere");
+    make_working_copy(&elsewhere);
+    symlink(&elsewhere, &fixture.path).unwrap();
+    let sidecar = fixture.bind().unwrap();
+    assert_eq!(sidecar.phase(), Phase::Ready);
+    assert_eq!(sidecar.root(), elsewhere.canonicalize().unwrap());
+}
+
+#[tokio::test]
+#[serial]
+async fn a_marker_left_by_an_earlier_clone_is_never_overwritten() {
+    let fixture = Fixture::new();
+    let fake = Fake::new(Behaviour::Succeed);
+    let running = fixture.start(fake.clone()).await;
+    // A marker that appears after startup: the clone refuses to run rather
+    // than overwrite it, and leaves it for the next start.
+    std::fs::write(fixture.marker(), MARKER_CREATED).unwrap();
+
+    running.start_clone().await.unwrap();
+    let state = running.wait_for(Phase::Unconfigured).await;
+
+    assert_eq!(reason(&state), Some(Reason::Clone));
+    assert!(fake.calls().is_empty(), "the cloner ran");
+    assert_eq!(
+        std::fs::read_to_string(fixture.marker()).unwrap(),
+        MARKER_CREATED
+    );
+    running.stop().await;
+}
+
+#[tokio::test]
+#[serial]
 async fn a_marker_for_a_path_the_clone_made_removes_the_path() {
     let fixture = Fixture::new();
     std::fs::create_dir(&fixture.path).unwrap();

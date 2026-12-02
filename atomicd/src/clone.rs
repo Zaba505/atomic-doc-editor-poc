@@ -65,15 +65,22 @@ pub fn marker_path(path: &Path) -> Option<PathBuf> {
 }
 
 /// Writes the marker, recording whether the path `existed` before the clone.
+///
+/// The marker is created, never overwritten: anything already at its path,
+/// a symbolic link included, fails with [`io::ErrorKind::AlreadyExists`] and
+/// is left alone, so the write can't reach a file a link points at, and a
+/// marker an earlier clone left keeps saying what that clone made.
 pub fn write_marker(marker: &Path, existed: bool) -> io::Result<()> {
-    std::fs::write(
-        marker,
-        if existed {
-            MARKER_EXISTED
-        } else {
-            MARKER_CREATED
-        },
-    )
+    use std::io::Write as _;
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(marker)?;
+    file.write_all(if existed {
+        MARKER_EXISTED.as_bytes()
+    } else {
+        MARKER_CREATED.as_bytes()
+    })
 }
 
 /// Whether the marker says the path existed before the clone. A marker that
@@ -285,6 +292,10 @@ impl Clones {
     /// inside a Tokio runtime. Of any number of concurrent calls, exactly one
     /// starts a clone.
     pub fn start(&self, choice: Choice) -> Result<SetupState, Busy> {
+        // Held from the phase change until the task is in its slot, so a
+        // clone that finishes at once can't let a retry install its task
+        // first and then have it overwritten here.
+        let mut slot = self.task.lock().unwrap_or_else(|p| p.into_inner());
         self.setup.begin_clone(choice.clone())?;
         let state = self.setup.state();
         let task = tokio::spawn(run(
@@ -295,8 +306,8 @@ impl Clones {
             self.cancel.clone(),
             choice,
         ));
-        let mut slot = self.task.lock().unwrap_or_else(|p| p.into_inner());
-        // A previous clone's task has finished: the phase was UNCONFIGURED.
+        // A previous clone's task has finished: the phase was UNCONFIGURED,
+        // which it sets as its last step.
         *slot = Some(task);
         Ok(state)
     }
@@ -357,6 +368,16 @@ async fn run(
     };
     let existed = match existed {
         Ok(existed) => existed,
+        // Nothing was made, so there is nothing to clean up; and a marker
+        // already there is not this clone's to remove.
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+            setup.finish_failed(failure(
+                Reason::Clone,
+                "an earlier clone's marker is still beside the working copy; restart \
+                 atomicd to remove what that clone left",
+            ));
+            return;
+        }
         Err(_) => {
             setup.finish_failed(failure(
                 Reason::Clone,
@@ -387,12 +408,21 @@ async fn run(
             };
             match checked {
                 Ok(root) => {
-                    let repository = register(&state, root);
-                    if blocking(move || remove_marker(&marker)).await.is_err() {
-                        tracing::warn!("the clone marker could not be removed");
+                    // The marker goes before READY: a marker left beside a
+                    // working copy would make the next start remove it.
+                    let unmarked = {
+                        let marker = marker.clone();
+                        blocking(move || remove_marker(&marker)).await
+                    };
+                    if unmarked.is_ok() {
+                        let repository = register(&state, root);
+                        setup.finish_ready(repository);
+                        return;
                     }
-                    setup.finish_ready(repository);
-                    return;
+                    failure(
+                        Reason::Clone,
+                        "the clone marker could not be removed after the clone",
+                    )
                 }
                 Err(_) => failure(
                     Reason::Clone,
@@ -483,11 +513,33 @@ mod tests {
         let marker = dir.path().join(".p.atomicd-clone");
         write_marker(&marker, true).unwrap();
         assert!(read_marker(&marker).unwrap());
+        std::fs::remove_file(&marker).unwrap();
         write_marker(&marker, false).unwrap();
         assert!(!read_marker(&marker).unwrap());
         // Anything unexpected reads as "existed", which removes the least.
         std::fs::write(&marker, "garbage").unwrap();
         assert!(read_marker(&marker).unwrap());
+    }
+
+    #[test]
+    fn a_marker_is_never_written_over_anything_or_through_a_link() {
+        let dir = TempDir::new().unwrap();
+        let marker = dir.path().join(".p.atomicd-clone");
+
+        // An earlier clone's marker keeps what it says.
+        write_marker(&marker, false).unwrap();
+        let error = write_marker(&marker, true).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+        assert!(!read_marker(&marker).unwrap());
+
+        // A link at the marker's path is not followed.
+        std::fs::remove_file(&marker).unwrap();
+        let target = dir.path().join("unrelated");
+        std::fs::write(&target, "unrelated").unwrap();
+        symlink(&target, &marker).unwrap();
+        let error = write_marker(&marker, true).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "unrelated");
     }
 
     /// A directory outside the path, with a file in it, that cleanup must

@@ -264,9 +264,24 @@ fn inspect(repository: &Path) -> Result<Found, StartError> {
         }
     }
 
+    // A link is followed only to a working copy, as before. A clone through
+    // one would write outside the configured path, and its marker would sit
+    // beside the link's target rather than beside the path.
+    let link = std::fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink());
+    let refuse_link = || {
+        StartError::NotARepositoryRoot(
+            "it is a symbolic link to something other than a working copy; \
+             name the directory itself"
+                .to_owned(),
+        )
+    };
+
     let metadata = match std::fs::metadata(&path) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            if link {
+                return Err(refuse_link());
+            }
             refuse_inside_a_working_copy(&parent)?;
             return Ok(Found::Nothing {
                 root: path,
@@ -286,6 +301,9 @@ fn inspect(repository: &Path) -> Result<Found, StartError> {
         .next()
         .is_none();
     if empty {
+        if link {
+            return Err(refuse_link());
+        }
         refuse_inside_a_working_copy(&canonical)?;
         return Ok(Found::Nothing {
             root: canonical,
