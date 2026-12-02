@@ -23,6 +23,9 @@ use crate::config::{CONFIG_DIR_VAR, IDENTITY_VAR};
 
 /// The identity the sidecar records and signs as, with its secret key.
 pub struct SidecarIdentity {
+    /// The identity as the store holds it, public parts only: what
+    /// `atomic_remote::auth::token::get_token` mints a token for.
+    identity: Identity,
     name: String,
     email: Option<String>,
     /// The public key in base32, as a change's author carries it.
@@ -76,6 +79,7 @@ impl SidecarIdentity {
 
     fn new(identity: &Identity, secret_key: [u8; 32]) -> Self {
         Self {
+            identity: identity.clone(),
             name: identity.name.clone(),
             email: identity.email.clone(),
             public_key: identity.public_key_base32(),
@@ -88,6 +92,12 @@ impl SidecarIdentity {
     /// recorded change's author name.
     pub fn name(&self) -> &str {
         &self.name
+    }
+
+    /// The identity as the store holds it, without its secret key: what the
+    /// setup service mints its bearer tokens for (docs/sidecar.md §12.4).
+    pub fn identity(&self) -> &Identity {
+        &self.identity
     }
 
     /// The author a recorded change carries: the identity's name, email and

@@ -24,6 +24,7 @@ pub mod panic;
 pub mod query;
 pub mod repository;
 pub mod server;
+pub mod setup;
 pub mod sync;
 pub mod view;
 

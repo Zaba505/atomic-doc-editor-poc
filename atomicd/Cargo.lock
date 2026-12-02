@@ -383,6 +383,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "atomic-canonical",
+ "atomic-config",
  "atomic-core",
  "atomic-identity",
  "atomic-remote",
@@ -399,15 +400,18 @@ dependencies = [
  "libc",
  "pin-project-lite",
  "prost",
+ "protox",
  "serde_json",
  "serial_test",
  "tempfile",
  "tokio",
  "tokio-stream",
  "tonic",
+ "tonic-build",
  "tower 0.4.13",
  "tracing",
  "tracing-subscriber",
+ "url",
 ]
 
 [[package]]

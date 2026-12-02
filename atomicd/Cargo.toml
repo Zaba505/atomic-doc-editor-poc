@@ -26,6 +26,9 @@ atomic-core = { git = "https://github.com/atomicdotdev/atomic", rev = "bf9893adb
 # Push credentials, resolved inside the sidecar as LocalService resolves them
 # (SD6, docs/sidecar.md §3.6).
 atomic-remote = { git = "https://github.com/atomicdotdev/atomic", rev = "bf9893adb57dccbaa8f7e14277e02d060d74bf53" }
+# The server profile the setup service's listings resolve, exactly as the CLI's
+# build_client_with_org does (docs/sidecar.md §12.4, W17).
+atomic-config = { git = "https://github.com/atomicdotdev/atomic", rev = "bf9893adb57dccbaa8f7e14277e02d060d74bf53" }
 
 # The gRPC crates must be the ones libatomic uses, or the generated traits
 # don't line up. Every other version below is the one Atomic's Cargo.lock holds.
@@ -44,6 +47,16 @@ tracing-subscriber = { version = "0.3.23", default-features = false, features = 
 clap = { version = "4.6.7", features = ["derive"] }
 # geteuid(2), for the caller check (docs/sidecar.md §3.4). Only main calls it.
 libc = "0.2.190"
+# Reading a server profile's URL for a user name or password (docs/sidecar.md
+# §12.4) and a project URL's path (§12.2).
+url = "2.5.8"
+
+[build-dependencies]
+# atomicd's own setup service (docs/sidecar.md §12.2), compiled as libatomic
+# compiles its contract: protox, so no system protoc, and tonic-build, at the
+# versions Atomic's Cargo.lock holds.
+protox = "0.7.2"
+tonic-build = "0.12.3"
 
 [dev-dependencies]
 blake3 = "1.8.7"

@@ -1091,6 +1091,12 @@ The calls:
 | ListProjects | `StorageClient::list_projects(ws)`: `GET <org url>/workspaces/<ws>/projects` | `atomic project list -w <ws>` |
 | ListRemoteViews | `HttpRemote::with_config(<project url>, attach_identity(<config>, <project url>, Some(<identity>)))`, then `list_view_refs()`: `GET <org url>/workspaces/<ws>/projects/<p>/refs/views` | `atomic view list --remote` |
 
+- **ListRemoteViews' token (SC17).** atomicd puts the token step 6 minted into
+  `HttpRemoteConfig` as `Authorization: Bearer <token>` itself, instead of calling
+  `attach_identity`. The header is the same one, but `attach_identity` mints for the apex it
+  guesses by removing the URL's first host label, which is wrong for a single-tenant profile, and
+  sends no header at all when minting fails. A token that can't be minted is `REASON_AUTH`
+  instead.
 - **The project URL** is `<org url>/workspaces/<ws>/projects/<p>/code`, the "VCS URL" that
   `atomic project show` prints [src]. `repo.ParseProjectURL` accepts it [host].
 - **ListViews can't list a remote.** `DaemonState::resolve` refuses any `RepositoryRef.authority`

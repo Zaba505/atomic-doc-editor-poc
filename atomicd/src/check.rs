@@ -25,8 +25,8 @@ use tower::{Layer, Service};
 
 /// The only methods served. Every other path is refused with
 /// `PERMISSION_DENIED`. This is a constant, not a setting (docs/sidecar.md
-/// §3.3).
-pub const ALLOWED_METHODS: [&str; 11] = [
+/// §3.3, extended by §12.2 with atomicd's own setup service).
+pub const ALLOWED_METHODS: [&str; 16] = [
     HEALTH,
     GET_CAPABILITIES,
     "/atomic.DaemonService/ResolveRepository",
@@ -38,6 +38,21 @@ pub const ALLOWED_METHODS: [&str; 11] = [
     "/atomic.ViewService/SwitchView",
     "/atomic.SyncService/ListRemotes",
     "/atomic.SyncService/PushChanges",
+    SETUP_METHODS[0],
+    SETUP_METHODS[1],
+    SETUP_METHODS[2],
+    SETUP_METHODS[3],
+    SETUP_METHODS[4],
+];
+
+/// atomicd's own setup service (docs/sidecar.md §12.2). Every check applies to
+/// them unchanged: they need the contract version like any other method.
+pub const SETUP_METHODS: [&str; 5] = [
+    "/atomicd.setup.v1.SetupService/GetSetupState",
+    "/atomicd.setup.v1.SetupService/ListWorkspaces",
+    "/atomicd.setup.v1.SetupService/ListProjects",
+    "/atomicd.setup.v1.SetupService/ListRemoteViews",
+    "/atomicd.setup.v1.SetupService/StartClone",
 ];
 
 /// The allowed methods that need no contract version: the healthcheck and the
