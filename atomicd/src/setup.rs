@@ -9,9 +9,10 @@
 //! `build_client_with_org` does (§12.4), so a token it mints can only go to
 //! the server the owner configured.
 //!
-//! The sidecar still starts only with a working copy, so it is always
-//! `READY`: GetSetupState says so, and StartClone answers
-//! `atomicd:ALREADY_CONFIGURED`. The other phases come later (SC18).
+//! The phase lives in a [`Setup`] this service shares with the check layer
+//! (§12.6). GetSetupState reports it; StartClone moves `UNCONFIGURED` to
+//! `CLONING` and hands the clone to [`Clones`], which runs it in a task of
+//! its own (§12.5).
 //!
 //! # The copied code
 //!
@@ -35,7 +36,6 @@
 //! way out. Nothing here logs: the log layer records the method, the duration
 //! and the code, and never a slug, a URL, a message or a token (§12.10).
 
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -43,10 +43,12 @@ use atomic_config::GlobalConfig;
 use atomic_remote::http::{HttpRemote, HttpRemoteConfig};
 use atomic_remote::{RemoteError, StorageClient};
 use atomic_repository::RepositoryError;
-use libatomic::daemon::state::{repository_error, RepoHandle};
+use libatomic::daemon::state::repository_error;
 use tonic::{Request, Response, Status};
 
+use crate::clone::Clones;
 use crate::identity::SidecarIdentity;
+use crate::phase::{Busy, Setup};
 
 /// The generated messages, server and client of
 /// `atomicd/proto/atomicd/setup/v1/setup.proto`.
@@ -89,6 +91,11 @@ pub const NO_SERVER_URL: &str =
 pub const ALREADY_CONFIGURED: &str =
     "the working copy already exists; to choose another project, stop atomicd and remove it";
 
+/// The text of the `SETUP_IN_PROGRESS` StartClone gets while a clone is
+/// running.
+pub const SETUP_IN_PROGRESS: &str =
+    "a clone is already running; wait for GetSetupState to leave CLONING";
+
 /// What an error is, which decides its gRPC code and its message's prefix
 /// (docs/sidecar.md §12.2's table).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -97,6 +104,10 @@ pub enum Kind {
     InvalidArgument,
     /// StartClone while the sidecar is `READY`.
     AlreadyConfigured,
+    /// StartClone while a clone is running.
+    SetupInProgress,
+    /// A repository method before the sidecar is `READY` (§3.4, check 6).
+    NotConfigured,
     /// `config.toml`, the server profile or the identity can't be used.
     Config,
     /// atomic.storage refused the identity, or there is no usable key.
@@ -115,6 +126,8 @@ impl Kind {
         match self {
             Kind::InvalidArgument => "INVALID_ARGUMENT",
             Kind::AlreadyConfigured => "ALREADY_CONFIGURED",
+            Kind::SetupInProgress => "SETUP_IN_PROGRESS",
+            Kind::NotConfigured => "NOT_CONFIGURED",
             Kind::Config => "CONFIG",
             Kind::Auth => "AUTH",
             Kind::Offline => "OFFLINE",
@@ -127,7 +140,10 @@ impl Kind {
     pub fn code(self) -> tonic::Code {
         match self {
             Kind::InvalidArgument => tonic::Code::InvalidArgument,
-            Kind::AlreadyConfigured | Kind::Config => tonic::Code::FailedPrecondition,
+            Kind::AlreadyConfigured
+            | Kind::SetupInProgress
+            | Kind::NotConfigured
+            | Kind::Config => tonic::Code::FailedPrecondition,
             Kind::Auth => tonic::Code::Unauthenticated,
             Kind::Offline => tonic::Code::Unavailable,
             Kind::NotFound => tonic::Code::NotFound,
@@ -334,29 +350,28 @@ pub fn classify(error: &RemoteError) -> RemoteFailure {
     }
 }
 
-/// SetupService for a sidecar that is `READY` with the working copy at
-/// `root`.
+/// SetupService for the sidecar whose phase is `setup`.
 pub struct HostSetup {
     identity: Arc<SidecarIdentity>,
-    repository: Arc<RepoHandle>,
-    root: PathBuf,
+    setup: Arc<Setup>,
+    clones: Arc<Clones>,
     timeout: Duration,
 }
 
 impl HostSetup {
-    /// Serves SetupService for the registered `repository`, whose canonical
-    /// root is `root`, listing as `identity`. Each listing call is bounded at
-    /// `timeout`; the sidecar passes [`LISTING_TIMEOUT`].
+    /// Serves SetupService for the sidecar whose phase is `setup`, listing as
+    /// `identity` and starting clones with `clones`. Each listing call is
+    /// bounded at `timeout`; the sidecar passes [`LISTING_TIMEOUT`].
     pub fn new(
         identity: Arc<SidecarIdentity>,
-        repository: Arc<RepoHandle>,
-        root: PathBuf,
+        setup: Arc<Setup>,
+        clones: Arc<Clones>,
         timeout: Duration,
     ) -> Self {
         Self {
             identity,
-            repository,
-            root,
+            setup,
+            clones,
             timeout,
         }
     }
@@ -524,7 +539,11 @@ impl SetupService for HostSetup {
         &self,
         _request: Request<GetSetupStateRequest>,
     ) -> Result<Response<SetupState>, Status> {
-        let handle = self.repository.clone();
+        // Before READY the state is all in memory. Once READY, the choice
+        // comes from the working copy's origin and current view (§12.2).
+        let Some(handle) = self.setup.repository() else {
+            return Ok(Response::new(self.setup.state()));
+        };
         let (view, origin) = tokio::task::spawn_blocking(move || {
             let view = handle.current_view();
             let repo = handle.repository_readonly()?;
@@ -546,7 +565,7 @@ impl SetupService for HostSetup {
         let (workspace, project) = parse_project_url(&project_url).unwrap_or_default();
         Ok(Response::new(SetupState {
             phase: Phase::Ready as i32,
-            working_copy: self.root.to_string_lossy().into_owned(),
+            working_copy: self.setup.working_copy().to_string_lossy().into_owned(),
             choice: Some(Choice {
                 workspace,
                 project,
@@ -674,7 +693,21 @@ impl SetupService for HostSetup {
         check_slug("workspace", &workspace)?;
         check_slug("project", &project)?;
         check_view(&view)?;
-        Err(SetupError::new(Kind::AlreadyConfigured, ALREADY_CONFIGURED).into())
+        let choice = Choice {
+            workspace,
+            project,
+            view,
+            project_url: String::new(),
+        };
+        match self.clones.start(choice) {
+            Ok(state) => Ok(Response::new(state)),
+            Err(Busy::Cloning) => {
+                Err(SetupError::new(Kind::SetupInProgress, SETUP_IN_PROGRESS).into())
+            }
+            Err(Busy::Ready) => {
+                Err(SetupError::new(Kind::AlreadyConfigured, ALREADY_CONFIGURED).into())
+            }
+        }
     }
 }
 
@@ -832,6 +865,16 @@ mod tests {
                 Kind::AlreadyConfigured,
                 tonic::Code::FailedPrecondition,
                 "atomicd:ALREADY_CONFIGURED: ",
+            ),
+            (
+                Kind::SetupInProgress,
+                tonic::Code::FailedPrecondition,
+                "atomicd:SETUP_IN_PROGRESS: ",
+            ),
+            (
+                Kind::NotConfigured,
+                tonic::Code::FailedPrecondition,
+                "atomicd:NOT_CONFIGURED: ",
             ),
             (
                 Kind::Config,

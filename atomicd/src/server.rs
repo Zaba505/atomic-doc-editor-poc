@@ -1,10 +1,14 @@
 //! Binding the socket and serving it (docs/sidecar.md §3.3 and §3.7).
 //!
-//! [`bind`] checks the repository, clears a stale socket, binds and sets the
-//! socket's mode, loads the identity and registers the repository, in that
-//! order (§3.7). A refused start never leaves a socket file behind: a refusal
-//! after the bind removes the socket it bound. [`Sidecar::serve`] serves until the shutdown
-//! future completes, lets in-flight calls finish, and removes the socket.
+//! [`bind`] inspects the working copy's path, clears a stale socket, binds and
+//! sets the socket's mode, loads the identity and registers the repository,
+//! in that order (§3.7, as §12.3 changes it). A working copy starts the
+//! sidecar `READY`; nothing at the path, or an empty directory, starts it
+//! `UNCONFIGURED`, after removing what an interrupted clone left. A refused
+//! start never leaves a socket file behind: a refusal after the bind removes
+//! the socket it bound. [`Sidecar::serve`] serves until the shutdown future
+//! completes, cancels a clone in progress and waits for its cleanup, lets
+//! in-flight calls finish, and removes the socket.
 
 use std::fmt;
 use std::future::Future;
@@ -15,7 +19,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use atomic_repository::Repository;
-use libatomic::daemon::state::{DaemonState, RepoHandle};
+use libatomic::daemon::state::DaemonState;
 use libatomic::proto::daemon_service_server::DaemonServiceServer;
 use libatomic::proto::repository_mutation_service_server::RepositoryMutationServiceServer;
 use libatomic::proto::repository_query_service_server::RepositoryQueryServiceServer;
@@ -26,14 +30,20 @@ use tokio_stream::wrappers::UnixListenerStream;
 use tower::ServiceBuilder;
 
 use crate::check::CheckLayer;
+use crate::clone::{
+    marker_path, read_marker, register, remove_leftovers, working_copy_root, Cancel, Cloner,
+    Clones, NotImplemented,
+};
 use crate::config::{ServeSettings, REPOSITORY_VAR, SOCKET_VAR};
 use crate::daemon::HostDaemon;
 use crate::identity::{IdentityLoadError, SidecarIdentity};
 use crate::log::LogLayer;
 use crate::mutation::HostMutation;
 use crate::panic::CatchPanicLayer;
+use crate::phase::Setup;
 use crate::query::HostQuery;
 use crate::setup::proto::setup_service_server::SetupServiceServer;
+use crate::setup::proto::{Failure, Phase, Reason, SetupState};
 use crate::setup::{HostSetup, LISTING_TIMEOUT};
 use crate::sync::HostSync;
 use crate::view::HostView;
@@ -42,17 +52,25 @@ use crate::MAX_MESSAGE_BYTES;
 /// The socket file's mode once bound: the sidecar's user and group only.
 pub const SOCKET_MODE: u32 = 0o660;
 
+/// The message `last_failure` carries after startup removed an interrupted
+/// clone's leftovers.
+pub const INTERRUPTED_AT_START: &str =
+    "atomicd stopped during the last clone; what it made has been removed";
+
 /// Why the sidecar would not start.
 #[derive(Debug)]
 pub enum StartError {
-    /// `--repository` names nothing.
-    RepositoryMissing,
+    /// `--repository`'s parent directory does not exist, or it has none.
+    RepositoryParentMissing,
     /// `--repository` could not be read.
     RepositoryUnreadable(io::Error),
     /// `--repository` is not an absolute path.
     RepositoryRelative,
-    /// `--repository` is not the root of an Atomic working copy.
+    /// `--repository` is neither nothing, an empty directory, nor the root
+    /// of an Atomic working copy.
     NotARepositoryRoot(String),
+    /// What an interrupted clone left at `--repository` could not be removed.
+    Leftovers(io::Error),
     /// `--socket` names an existing file that is not a socket.
     SocketNotASocket,
     /// The socket could not be cleared, bound or given its mode.
@@ -66,7 +84,10 @@ impl fmt::Display for StartError {
         let repository = format!("--repository ({REPOSITORY_VAR})");
         let socket = format!("--socket ({SOCKET_VAR})");
         match self {
-            StartError::RepositoryMissing => write!(f, "{repository} does not exist"),
+            StartError::RepositoryParentMissing => write!(
+                f,
+                "{repository}'s parent directory does not exist; atomicd never creates it"
+            ),
             StartError::RepositoryUnreadable(error) => {
                 write!(f, "{repository} could not be read: {error}")
             }
@@ -74,9 +95,14 @@ impl fmt::Display for StartError {
             StartError::NotARepositoryRoot(why) => {
                 write!(
                     f,
-                    "{repository} is not the root of an Atomic working copy: {why}"
+                    "{repository} is not the root of an Atomic working copy, \
+                     an empty directory or nothing: {why}"
                 )
             }
+            StartError::Leftovers(error) => write!(
+                f,
+                "{repository}: what an interrupted clone left could not be removed: {error}"
+            ),
             StartError::SocketNotASocket => write!(
                 f,
                 "{socket} names an existing file that is not a socket; atomicd leaves it alone"
@@ -89,16 +115,19 @@ impl fmt::Display for StartError {
 
 impl std::error::Error for StartError {}
 
-/// A sidecar whose repository is registered and whose socket is bound, but
-/// which is not serving yet.
+/// A sidecar whose socket is bound and whose working copy's path is
+/// inspected, with its repository registered if there is one, but which is
+/// not serving yet.
 pub struct Sidecar {
     listener: UnixListener,
     socket: OwnSocket,
     state: Arc<DaemonState>,
-    repository: Arc<RepoHandle>,
+    setup: Arc<Setup>,
     root: PathBuf,
     identity: Arc<SidecarIdentity>,
     listing_timeout: Duration,
+    clone_timeout: Duration,
+    cloner: Arc<dyn Cloner>,
 }
 
 /// The socket file a sidecar bound, told apart from any later file at the
@@ -131,17 +160,20 @@ impl OwnSocket {
     }
 }
 
-/// Checks `settings.repository`, binds `settings.socket`, loads
-/// `settings.identity` and registers the repository, in the order of
-/// docs/sidecar.md §3.7.
+/// Inspects `settings.repository`, binds `settings.socket`, loads
+/// `settings.identity` and registers the repository if there is one, in the
+/// order of docs/sidecar.md §3.7 as §12.3 changes it.
 ///
 /// Call it inside a Tokio runtime. A refused repository or socket path is
 /// refused before anything is done to the socket path, and a socket path that
 /// names a file that is not a socket leaves that file alone. An identity that
 /// cannot be loaded is refused after the bind, and the socket bound is
 /// removed. The identity store is only read, never written.
+///
+/// The sidecar clones with [`NotImplemented`] until SC19 provides the real
+/// cloner; [`Sidecar::with_cloner`] replaces it.
 pub fn bind(settings: &ServeSettings) -> Result<Sidecar, StartError> {
-    let root = repository_root(&settings.repository)?;
+    let found = inspect(&settings.repository)?;
 
     clear_stale_socket(&settings.socket)?;
     let (listener, socket) = bind_socket(&settings.socket).map_err(StartError::Socket)?;
@@ -159,17 +191,120 @@ pub fn bind(settings: &ServeSettings) -> Result<Sidecar, StartError> {
 
     // Register before the socket accepts a call (SD3).
     let state = Arc::new(DaemonState::new());
-    let repository = state.register(root.clone());
+    let (root, setup) = match found {
+        Found::WorkingCopy(root) => {
+            let repository = register(&state, root.clone());
+            (root.clone(), Setup::ready(root, repository))
+        }
+        Found::Nothing { root, interrupted } => {
+            let last_failure = interrupted.then(|| Failure {
+                reason: Reason::Interrupted as i32,
+                message: INTERRUPTED_AT_START.to_owned(),
+            });
+            (root.clone(), Setup::unconfigured(root, last_failure))
+        }
+    };
 
     Ok(Sidecar {
         listener,
         socket,
         state,
-        repository,
+        setup: Arc::new(setup),
         root,
         identity,
         listing_timeout: LISTING_TIMEOUT,
+        clone_timeout: settings.clone_timeout,
+        cloner: Arc::new(NotImplemented),
     })
+}
+
+/// What [`inspect`] found at the working copy's path.
+#[derive(Debug)]
+enum Found {
+    /// The root of a working copy, canonical.
+    WorkingCopy(PathBuf),
+    /// Nothing, or an empty directory, at `root`: the canonical path a clone
+    /// will make the working copy at. `interrupted` when an interrupted
+    /// clone's leftovers were removed first.
+    Nothing { root: PathBuf, interrupted: bool },
+}
+
+/// Inspects the working copy's path, as docs/sidecar.md §12.3's table says:
+/// removes what an interrupted clone left there, then finds a working copy's
+/// root, nothing, or an empty directory there, and refuses anything else.
+fn inspect(repository: &Path) -> Result<Found, StartError> {
+    if !repository.is_absolute() {
+        return Err(StartError::RepositoryRelative);
+    }
+    let (Some(parent), Some(name)) = (repository.parent(), repository.file_name()) else {
+        return Err(StartError::RepositoryParentMissing);
+    };
+    let parent = match parent.canonicalize() {
+        Ok(parent) if parent.is_dir() => parent,
+        Ok(_) => return Err(StartError::RepositoryParentMissing),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return Err(StartError::RepositoryParentMissing)
+        }
+        Err(error) => return Err(StartError::RepositoryUnreadable(error)),
+    };
+    let path = parent.join(name);
+
+    // An interrupted clone: remove what it made, then the marker (§12.5).
+    let mut interrupted = false;
+    if let Some(marker) = marker_path(&path) {
+        match std::fs::symlink_metadata(&marker) {
+            Ok(_) => {
+                let existed = read_marker(&marker).map_err(StartError::Leftovers)?;
+                remove_leftovers(&path, existed).map_err(StartError::Leftovers)?;
+                std::fs::remove_file(&marker).map_err(StartError::Leftovers)?;
+                interrupted = true;
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(StartError::RepositoryUnreadable(error)),
+        }
+    }
+
+    let metadata = match std::fs::metadata(&path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            refuse_inside_a_working_copy(&parent)?;
+            return Ok(Found::Nothing {
+                root: path,
+                interrupted,
+            });
+        }
+        Err(error) => return Err(StartError::RepositoryUnreadable(error)),
+    };
+    if !metadata.is_dir() {
+        return Err(StartError::NotARepositoryRoot("it is a file".to_owned()));
+    }
+    let canonical = path
+        .canonicalize()
+        .map_err(StartError::RepositoryUnreadable)?;
+    let empty = std::fs::read_dir(&canonical)
+        .map_err(StartError::RepositoryUnreadable)?
+        .next()
+        .is_none();
+    if empty {
+        refuse_inside_a_working_copy(&canonical)?;
+        return Ok(Found::Nothing {
+            root: canonical,
+            interrupted,
+        });
+    }
+    let root = working_copy_root(&canonical).map_err(StartError::NotARepositoryRoot)?;
+    Ok(Found::WorkingCopy(root))
+}
+
+/// Refuses a path inside a working copy: a clone there would make a working
+/// copy inside another one.
+fn refuse_inside_a_working_copy(path: &Path) -> Result<(), StartError> {
+    match Repository::find_root(path) {
+        Ok(_) => Err(StartError::NotARepositoryRoot(
+            "it is inside a working copy, not its root".to_owned(),
+        )),
+        Err(_) => Ok(()),
+    }
 }
 
 /// Binds a socket at `socket` that is mode [`SOCKET_MODE`] from the moment it
@@ -223,30 +358,6 @@ fn remove_if_present(result: io::Result<()>) -> io::Result<()> {
     }
 }
 
-/// Checks that `repository` is the canonical root of a working copy, and
-/// returns that root.
-fn repository_root(repository: &Path) -> Result<PathBuf, StartError> {
-    if !repository.is_absolute() {
-        return Err(StartError::RepositoryRelative);
-    }
-    let canonical = match repository.canonicalize() {
-        Ok(canonical) => canonical,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            return Err(StartError::RepositoryMissing)
-        }
-        Err(error) => return Err(StartError::RepositoryUnreadable(error)),
-    };
-    let found = Repository::find_root(&canonical)
-        .map_err(|error| StartError::NotARepositoryRoot(error.to_string()))?;
-    let found = found.canonicalize().unwrap_or(found);
-    if found != canonical {
-        return Err(StartError::NotARepositoryRoot(
-            "it is inside a working copy, not its root".to_owned(),
-        ));
-    }
-    Ok(canonical)
-}
-
 /// Removes a socket left behind at `socket`. Anything else there is refused
 /// and left alone.
 fn clear_stale_socket(socket: &Path) -> Result<(), StartError> {
@@ -272,9 +383,27 @@ impl Sidecar {
         self.socket.clone()
     }
 
-    /// The canonical root of the repository served.
+    /// The canonical path of the working copy served, whether or not it
+    /// exists yet.
     pub fn root(&self) -> &Path {
         &self.root
+    }
+
+    /// The phase the sidecar starts in.
+    pub fn phase(&self) -> Phase {
+        self.setup.phase()
+    }
+
+    /// The setup state the sidecar starts with, as GetSetupState reports it
+    /// before `READY`.
+    pub fn setup_state(&self) -> SetupState {
+        self.setup.state()
+    }
+
+    /// Clones with `cloner` instead of [`NotImplemented`].
+    pub fn with_cloner(mut self, cloner: Arc<dyn Cloner>) -> Self {
+        self.cloner = cloner;
+        self
     }
 
     /// Bounds each setup listing call at `timeout` instead of
@@ -284,8 +413,9 @@ impl Sidecar {
         self
     }
 
-    /// Serves until `shutdown` completes, then stops accepting, lets in-flight
-    /// calls finish and removes the socket file.
+    /// Serves until `shutdown` completes, then cancels a clone in progress,
+    /// stops accepting, lets in-flight calls finish, waits for the clone's
+    /// cleanup and removes the socket file.
     ///
     /// Only a peer running as `own_uid` is served (docs/sidecar.md §3.4). The
     /// program's edge passes the sidecar's own effective UID,
@@ -298,16 +428,26 @@ impl Sidecar {
             listener,
             socket,
             state,
-            repository,
+            setup,
             root,
             identity,
             listing_timeout,
+            clone_timeout,
+            cloner,
         } = self;
 
-        let setup = SetupServiceServer::new(HostSetup::new(
+        let (raise, cancel) = Cancel::new();
+        let clones = Arc::new(Clones::new(
+            setup.clone(),
+            state.clone(),
+            cloner,
+            clone_timeout,
+            cancel,
+        ));
+        let setup_service = SetupServiceServer::new(HostSetup::new(
             identity.clone(),
-            repository,
-            root.clone(),
+            setup.clone(),
+            clones.clone(),
             listing_timeout,
         ))
         .max_decoding_message_size(MAX_MESSAGE_BYTES)
@@ -338,7 +478,7 @@ impl Sidecar {
             .layer(
                 ServiceBuilder::new()
                     .layer(LogLayer)
-                    .layer(CheckLayer::new(own_uid))
+                    .layer(CheckLayer::new(own_uid, setup))
                     .layer(CatchPanicLayer),
             )
             .add_service(daemon)
@@ -346,9 +486,17 @@ impl Sidecar {
             .add_service(mutation)
             .add_service(view)
             .add_service(sync)
-            .add_service(setup)
-            .serve_with_incoming_shutdown(UnixListenerStream::new(listener), shutdown)
+            .add_service(setup_service)
+            .serve_with_incoming_shutdown(UnixListenerStream::new(listener), async move {
+                shutdown.await;
+                // Cancel a clone in progress first: its cleanup then runs
+                // while the calls in flight drain (§12.3, Shutdown).
+                let _ = raise.send(true);
+            })
             .await;
+        // The server is gone, so no StartClone can start another clone; the
+        // cancel signal reads as raised once its sender is dropped.
+        clones.wait().await;
 
         if let Err(error) = socket.remove() {
             tracing::warn!(%error, "the socket file could not be removed");

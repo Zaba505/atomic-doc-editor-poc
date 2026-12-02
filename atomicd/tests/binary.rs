@@ -75,9 +75,9 @@ fn serve_without_the_config_dir_exits_non_zero_and_leaves_no_socket() {
 
 #[test]
 #[serial]
-fn serve_with_a_repository_that_does_not_exist_exits_non_zero_and_leaves_no_socket() {
+fn serve_with_a_repository_whose_parent_does_not_exist_exits_non_zero_and_leaves_no_socket() {
     let fixture = Fixture::new();
-    let (socket, missing) = (fixture.path("atomicd.sock"), fixture.path("missing"));
+    let (socket, missing) = (fixture.path("atomicd.sock"), fixture.path("missing/repo"));
     let config_dir = fixture.config_dir();
     let output = atomicd(
         &["serve", "--socket", &socket, "--repository", &missing],
@@ -440,5 +440,71 @@ fn a_record_logs_neither_its_request_nor_the_identity() {
         .to_owned();
     for encoded in [hex, bytes, base64] {
         assert!(!log.contains(&encoded), "the secret key was logged:\n{log}");
+    }
+}
+
+// Without a working copy (docs/sidecar.md §12.3).
+
+#[test]
+#[serial]
+fn serve_without_a_working_copy_is_healthy_and_creates_nothing() {
+    let fixture = Fixture::new();
+    let (socket, missing) = (fixture.path("atomicd.sock"), fixture.path("project"));
+    let config_dir = fixture.config_dir();
+    let child = atomicd(
+        &["serve", "--socket", &socket, "--repository", &missing],
+        Some(&config_dir),
+    )
+    .stderr(Stdio::piped())
+    .spawn()
+    .unwrap();
+    // `atomicd healthcheck` exits 0 while the sidecar is UNCONFIGURED.
+    let log = wait_healthy_then_stop(child, &socket, "-TERM");
+    assert!(log.contains("phase=\"PHASE_UNCONFIGURED\""), "{log}");
+    assert!(!log.contains(&missing), "a path was logged:\n{log}");
+    assert!(
+        std::fs::symlink_metadata(&missing).is_err(),
+        "the working copy's path was created"
+    );
+}
+
+#[test]
+#[serial]
+fn serve_with_a_bad_clone_timeout_exits_non_zero_naming_the_flag_and_the_variable() {
+    let fixture = Fixture::new();
+    let (socket, repo) = (fixture.path("atomicd.sock"), fixture.path("repo"));
+    let config_dir = fixture.config_dir();
+    for bad in ["0", "-1", "soon"] {
+        let output = atomicd(
+            &[
+                "serve",
+                "--socket",
+                &socket,
+                "--repository",
+                &repo,
+                "--clone-timeout",
+                bad,
+            ],
+            Some(&config_dir),
+        )
+        .output()
+        .unwrap();
+        assert!(!output.status.success(), "{bad}");
+        let text = stderr(&output);
+        assert!(text.contains("--clone-timeout"), "{bad}: {text}");
+        assert!(text.contains("ATOMICD_CLONE_TIMEOUT"), "{bad}: {text}");
+        assert!(!Path::new(&socket).exists(), "a socket was left behind");
+
+        let output = atomicd(
+            &["serve", "--socket", &socket, "--repository", &repo],
+            Some(&config_dir),
+        )
+        .env("ATOMICD_CLONE_TIMEOUT", bad)
+        .output()
+        .unwrap();
+        assert!(!output.status.success(), "{bad}");
+        let text = stderr(&output);
+        assert!(text.contains("--clone-timeout"), "{bad}: {text}");
+        assert!(text.contains("ATOMICD_CLONE_TIMEOUT"), "{bad}: {text}");
     }
 }

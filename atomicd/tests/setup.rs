@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 use atomic_identity::Identity;
 use atomic_repository::Repository;
 use atomicd::check::{effective_uid, CONTRACT_VERSION, CONTRACT_VERSION_KEY};
-use atomicd::config::{ServeSettings, CONFIG_DIR_VAR};
+use atomicd::config::{ServeSettings, CONFIG_DIR_VAR, DEFAULT_CLONE_TIMEOUT};
 use atomicd::health::connect;
 use atomicd::server;
 use atomicd::setup::proto::setup_service_client::SetupServiceClient;
@@ -275,6 +275,7 @@ impl Fixture {
             socket: self.socket.clone(),
             repository: self.repository.clone(),
             identity: None,
+            clone_timeout: DEFAULT_CLONE_TIMEOUT,
         };
         let mut sidecar = server::bind(&settings).unwrap();
         if let Some(timeout) = listing_timeout {
