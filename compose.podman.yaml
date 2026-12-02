@@ -1,23 +1,23 @@
 # For rootless Podman, which remaps container UIDs: keep the host user's UID
 # inside each container, so that the caller check and the working copy's file
-# owners line up (docs/sidecar.md §5.3). Use it on top of compose.yaml:
+# owners line up (docs/sidecar.md §5.3). Use it on top of compose.yaml; one
+# invocation starts the whole stack (§12.9):
 #
-#   docker compose -f compose.yaml -f compose.podman.yaml up
-#   podman compose -f compose.yaml -f compose.podman.yaml up
+#   docker compose -f compose.yaml -f compose.podman.yaml up --build
+#   podman compose -f compose.yaml -f compose.podman.yaml up --build
 #
 # On a host that enforces SELinux, such as Fedora or RHEL, a container can't
 # read a bind mount whose files keep their host labels: the working copy and
 # ~/.atomic both come back "Permission denied". label=disable turns off SELinux
-# separation for these three containers. Relabelling the mounts with z instead
+# separation for these two containers. Relabelling the mounts with z instead
 # would permanently change the labels on the host's ~/.atomic and on every file
 # in the working copy, on every start. On a host without SELinux it does
 # nothing.
+#
+# Name only services compose.yaml has: an entry here for any other service
+# would define a service with no image.
 
 services:
-  clone:
-    userns_mode: keep-id
-    security_opt:
-      - label=disable
   atomicd:
     userns_mode: keep-id
     security_opt:
