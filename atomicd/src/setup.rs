@@ -74,6 +74,9 @@ pub const MAX_SLUG_BYTES: usize = 100;
 /// (§12.10).
 pub const MAX_REMOTE_TEXT_BYTES: usize = 500;
 
+/// The longest view name accepted, in bytes (§12.10).
+pub const MAX_VIEW_BYTES: usize = 255;
+
 /// The remote whose URL GetSetupState reports as the project's.
 pub const ORIGIN: &str = "origin";
 
@@ -231,10 +234,40 @@ pub fn check_slug(field: &str, slug: &str) -> Result<(), SetupError> {
     Ok(())
 }
 
+/// Checks a view name against §12.10's rule: 1 to [`MAX_VIEW_BYTES`] bytes
+/// of UTF-8 with no control characters. The message never echoes the value.
+pub fn check_view(view: &str) -> Result<(), SetupError> {
+    if view.is_empty() || view.len() > MAX_VIEW_BYTES || view.chars().any(char::is_control) {
+        return Err(SetupError::new(
+            Kind::InvalidArgument,
+            format!("view must be 1 to {MAX_VIEW_BYTES} bytes with no control characters"),
+        ));
+    }
+    Ok(())
+}
+
+/// The URL as GetSetupState shows it: without a user name, a password, a
+/// query or a fragment, any of which could carry a credential. A URL that
+/// does not parse is shown as nothing.
+pub fn display_url(raw: &str) -> String {
+    let Ok(mut url) = url::Url::parse(raw) else {
+        return String::new();
+    };
+    let _ = url.set_username("");
+    let _ = url.set_password(None);
+    url.set_query(None);
+    url.set_fragment(None);
+    url.into()
+}
+
 /// Splits `<scheme>://<host>/workspaces/<ws>/projects/<p>/code` into its
-/// workspace and project, or `None` for a URL of any other shape.
+/// workspace and project, or `None` for a URL of any other shape, including
+/// one with a query or a fragment.
 pub fn parse_project_url(project_url: &str) -> Option<(String, String)> {
     let url = url::Url::parse(project_url).ok()?;
+    if url.query().is_some() || url.fragment().is_some() {
+        return None;
+    }
     let segments: Vec<&str> = url.path_segments()?.collect();
     match segments.as_slice() {
         ["workspaces", workspace, "projects", project, "code"]
@@ -431,7 +464,10 @@ impl HostSetup {
                 Kind::Remote,
                 format!(
                     "atomic.storage at {server_url} refused the request: {}",
-                    truncate(&redact(&text), MAX_REMOTE_TEXT_BYTES)
+                    truncate(
+                        &redact(&scrub_token(&text, &target.token)),
+                        MAX_REMOTE_TEXT_BYTES
+                    )
                 ),
             ),
         })
@@ -449,6 +485,21 @@ impl HostSetup {
             )
         })
     }
+}
+
+/// `text` with every copy of `token`, and of its signed claims and its
+/// signature, replaced: a server that echoes the request's `Authorization`
+/// header in an error body must not hand the token on to the caller.
+fn scrub_token(text: &str, token: &str) -> String {
+    let mut scrubbed = text.replace(token, "<token>");
+    for segment in token
+        .split('.')
+        .skip(1)
+        .filter(|segment| !segment.is_empty())
+    {
+        scrubbed = scrubbed.replace(segment, "<token>");
+    }
+    scrubbed
 }
 
 /// Refuses a server profile URL that does not parse, or that carries a user
@@ -485,9 +536,13 @@ impl SetupService for HostSetup {
             Ok::<_, Status>((view, origin))
         })
         .await
-        .map_err(|error| Status::internal(format!("setup state task failed: {error}")))??;
+        .map_err(|_| Status::internal("atomicd: the setup state could not be read"))?
+        // A local repository failure keeps libatomic's `atomic:<CODE>: `
+        // format (§4.4), which §12.2's table has no setup reason for; its
+        // message still goes through the one redaction function.
+        .map_err(|status| Status::new(status.code(), redact(status.message())))?;
 
-        let project_url = origin.as_deref().map(redact).unwrap_or_default();
+        let project_url = origin.as_deref().map(display_url).unwrap_or_default();
         let (workspace, project) = parse_project_url(&project_url).unwrap_or_default();
         Ok(Response::new(SetupState {
             phase: Phase::Ready as i32,
@@ -608,8 +663,17 @@ impl SetupService for HostSetup {
 
     async fn start_clone(
         &self,
-        _request: Request<StartCloneRequest>,
+        request: Request<StartCloneRequest>,
     ) -> Result<Response<SetupState>, Status> {
+        // The fields are checked before the phase (§12.5).
+        let StartCloneRequest {
+            workspace,
+            project,
+            view,
+        } = request.into_inner();
+        check_slug("workspace", &workspace)?;
+        check_slug("project", &project)?;
+        check_view(&view)?;
         Err(SetupError::new(Kind::AlreadyConfigured, ALREADY_CONFIGURED).into())
     }
 }
@@ -670,6 +734,36 @@ mod tests {
     }
 
     #[test]
+    fn a_view_name_is_utf8_without_control_characters() {
+        for view in ["dev", "feature/x y", "é", &"v".repeat(MAX_VIEW_BYTES)] {
+            assert_eq!(check_view(view), Ok(()), "{view}");
+        }
+        let long = "v".repeat(MAX_VIEW_BYTES + 1);
+        for view in ["", "a\nb", "a\u{7f}", &long] {
+            let error = check_view(view).unwrap_err();
+            assert_eq!(error.kind(), Kind::InvalidArgument, "{view:?}");
+        }
+    }
+
+    #[test]
+    fn a_displayed_url_has_no_userinfo_query_or_fragment() {
+        assert_eq!(
+            display_url("https://a:b@h/workspaces/w/projects/p/code?token=t#f"),
+            "https://h/workspaces/w/projects/p/code"
+        );
+        assert_eq!(display_url("not a url"), "");
+    }
+
+    #[test]
+    fn a_token_echoed_in_a_body_is_scrubbed() {
+        let token = "aGVhZGVy.Y2xhaW1z.c2lnbmF0dXJl";
+        let text = format!("you sent Bearer {token}; sig c2lnbmF0dXJl, claims Y2xhaW1z");
+        let scrubbed = scrub_token(&text, token);
+        assert!(!scrubbed.contains("c2lnbmF0dXJl"), "{scrubbed}");
+        assert!(!scrubbed.contains("Y2xhaW1z"), "{scrubbed}");
+    }
+
+    #[test]
     fn a_project_url_names_its_workspace_and_project() {
         assert_eq!(
             parse_project_url("https://o.atomic.storage/workspaces/w/projects/p/code"),
@@ -685,6 +779,8 @@ mod tests {
             "https://h/workspaces/w/projects/p",
             "https://h/x/workspaces/w/projects/p/code",
             "https://h/workspaces//projects/p/code",
+            "https://h/workspaces/w/projects/p/code?token=t",
+            "https://h/workspaces/w/projects/p/code#f",
         ] {
             assert_eq!(parse_project_url(other), None, "{other}");
         }

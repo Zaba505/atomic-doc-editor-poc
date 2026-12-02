@@ -59,7 +59,8 @@ enum Reply {
     Stall,
 }
 
-type Route = dyn Fn(&str) -> Reply + Send + Sync;
+/// Answers a request for a path, given the request's `Authorization` header.
+type Route = dyn Fn(&str, Option<&str>) -> Reply + Send + Sync;
 
 /// One request the stub received.
 #[derive(Debug, Clone)]
@@ -77,7 +78,7 @@ struct Stub {
 }
 
 impl Stub {
-    async fn start(route: impl Fn(&str) -> Reply + Send + Sync + 'static) -> Stub {
+    async fn start(route: impl Fn(&str, Option<&str>) -> Reply + Send + Sync + 'static) -> Stub {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let received = Arc::new(Mutex::new(Vec::new()));
@@ -101,7 +102,7 @@ impl Stub {
 
     /// The stub answering atomic.storage's three listing calls.
     async fn storage() -> Stub {
-        Stub::start(|path| match path {
+        Stub::start(|path, _| match path {
             "/workspaces" => ok_json(
                 r#"[{"id":"00000000-0000-0000-0000-000000000002","tenantId":"00000000-0000-0000-0000-000000000009","name":"Zeta","slug":"zeta","description":null,"ownerId":"00000000-0000-0000-0000-000000000009","visibility":"private","createdAt":"2026-01-01T00:00:00Z","updatedAt":"2026-01-01T00:00:00Z"},
                     {"id":"00000000-0000-0000-0000-000000000001","tenantId":"00000000-0000-0000-0000-000000000009","name":"Docs","slug":"docs","description":"the docs","ownerId":"00000000-0000-0000-0000-000000000009","visibility":"public","createdAt":"2026-01-01T00:00:00Z","updatedAt":"2026-01-01T00:00:00Z"}]"#,
@@ -122,7 +123,7 @@ impl Stub {
 
     /// A stub that answers every request with `status` and `body`.
     async fn always(status: u16, content_type: &'static str, body: String) -> Stub {
-        Stub::start(move |_| Reply::Answer(status, content_type, body.clone())).await
+        Stub::start(move |_, _| Reply::Answer(status, content_type, body.clone())).await
     }
 
     fn url(&self) -> String {
@@ -182,11 +183,12 @@ async fn answer(
             }
         }
     }
+    let reply = route(&path, authorization.as_deref());
     recorded.lock().unwrap().push(Received {
         path: path.clone(),
         authorization,
     });
-    match route(&path) {
+    match reply {
         Reply::Answer(status, content_type, body) => {
             write
                 .write_all(
@@ -814,7 +816,7 @@ async fn a_closed_port_is_offline() {
 #[serial]
 async fn a_stub_that_never_answers_is_offline_within_the_bound() {
     let fixture = Fixture::new();
-    let stub = Stub::start(|_| Reply::Stall).await;
+    let stub = Stub::start(|_, _| Reply::Stall).await;
     fixture.server(&stub.url());
     let bound = Duration::from_millis(500);
     let running = fixture.start_with(Some(bound)).await;
@@ -878,6 +880,38 @@ async fn another_status_is_remote_redacted_and_cut_to_500_bytes() {
         remote_text.len()
     );
     assert!(message.len() < MAX_REMOTE_TEXT_BYTES + 200, "{message}");
+
+    running.stop().await;
+}
+
+#[tokio::test]
+#[serial]
+async fn a_token_the_remote_echoes_never_reaches_the_caller() {
+    let fixture = Fixture::new();
+    let stub = Stub::start(|_, authorization| {
+        let echoed = authorization.unwrap_or_default();
+        Reply::Answer(
+            500,
+            "text/plain",
+            format!("you sent {echoed}; again: {echoed}"),
+        )
+    })
+    .await;
+    fixture.server(&stub.url());
+    let running = fixture.start().await;
+
+    let status = running.views("docs", "handbook").await.unwrap_err();
+
+    let message = expect(&status, Code::Unknown, "atomicd:REMOTE: ");
+    let received = stub.received();
+    let token = received[0]
+        .authorization
+        .as_deref()
+        .and_then(|value| value.strip_prefix("Bearer "))
+        .unwrap();
+    for part in std::iter::once(token).chain(token.split('.').skip(1)) {
+        assert!(!message.contains(part), "{message}");
+    }
 
     running.stop().await;
 }
@@ -986,6 +1020,33 @@ async fn get_setup_state_never_shows_an_origins_userinfo() {
 
 #[tokio::test]
 #[serial]
+async fn get_setup_state_never_shows_an_origins_query_or_fragment() {
+    let fixture = Fixture::new();
+    add_origin(
+        &fixture.repository,
+        "https://acme.atomic.example/workspaces/docs/projects/handbook/code?token=secret#frag",
+    );
+    let running = fixture.start().await;
+
+    let state = running
+        .setup()
+        .get_setup_state(versioned(GetSetupStateRequest {}))
+        .await
+        .unwrap()
+        .into_inner();
+
+    let choice = state.choice.unwrap();
+    assert_eq!(
+        choice.project_url,
+        "https://acme.atomic.example/workspaces/docs/projects/handbook/code"
+    );
+    assert!(!format!("{choice:?}").contains("secret"), "{choice:?}");
+
+    running.stop().await;
+}
+
+#[tokio::test]
+#[serial]
 async fn get_setup_state_without_an_origin_has_only_the_view() {
     let fixture = Fixture::new();
     let view = current_view(&fixture.repository);
@@ -1004,6 +1065,41 @@ async fn get_setup_state_without_an_origin_has_only_the_view() {
     assert_eq!(choice.project_url, "");
     assert_eq!(choice.workspace, "");
     assert_eq!(choice.project, "");
+
+    running.stop().await;
+}
+
+#[tokio::test]
+#[serial]
+async fn start_clone_checks_its_fields_before_the_phase() {
+    let fixture = Fixture::new();
+    let running = fixture.start().await;
+
+    let long_view = "v".repeat(256);
+    for (workspace, project, view, field) in [
+        ("", "handbook", "main", "workspace "),
+        ("a/b", "handbook", "main", "workspace "),
+        ("docs", "..", "main", "project "),
+        ("docs", "a b", "main", "project "),
+        ("docs", "handbook", "", "view "),
+        ("docs", "handbook", "a\nb", "view "),
+        ("docs", "handbook", long_view.as_str(), "view "),
+    ] {
+        let status = running
+            .setup()
+            .start_clone(versioned(StartCloneRequest {
+                workspace: workspace.into(),
+                project: project.into(),
+                view: view.into(),
+            }))
+            .await
+            .unwrap_err();
+        expect(
+            &status,
+            Code::InvalidArgument,
+            &format!("atomicd:INVALID_ARGUMENT: {field}"),
+        );
+    }
 
     running.stop().await;
 }
