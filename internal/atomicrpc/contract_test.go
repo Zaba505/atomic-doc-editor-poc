@@ -8,6 +8,7 @@ import (
 	"google.golang.org/protobuf/reflect/protoregistry"
 
 	"github.com/Zaba505/atomic-doc-editor-poc/internal/atomicpb"
+	"github.com/Zaba505/atomic-doc-editor-poc/internal/atomicpb/setuppb"
 )
 
 func TestContractHasEveryAllowedMethod(t *testing.T) {
@@ -47,4 +48,25 @@ func TestGeneratedClientsExist(t *testing.T) {
 	require.NotNil(t, atomicpb.NewRepositoryMutationServiceClient(nil))
 	require.NotNil(t, atomicpb.NewViewServiceClient(nil))
 	require.NotNil(t, atomicpb.NewSyncServiceClient(nil))
+	require.NotNil(t, setuppb.NewSetupServiceClient(nil))
+}
+
+// TestSetupServiceIsGenerated checks that buf.gen.yaml put atomicd's setup
+// service into its own package, setuppb, under its own proto package (§12.2).
+func TestSetupServiceIsGenerated(t *testing.T) {
+	t.Parallel()
+	for _, name := range []protoreflect.FullName{
+		"atomicd.setup.v1.SetupService.GetSetupState",
+		"atomicd.setup.v1.SetupService.ListWorkspaces",
+		"atomicd.setup.v1.SetupService.ListProjects",
+		"atomicd.setup.v1.SetupService.ListRemoteViews",
+		"atomicd.setup.v1.SetupService.StartClone",
+	} {
+		desc, err := protoregistry.GlobalFiles.FindDescriptorByName(name)
+		require.NoError(t, err, name)
+		_, ok := desc.(protoreflect.MethodDescriptor)
+		require.Truef(t, ok, "%s is a %T, not a method", name, desc)
+	}
+	require.Equal(t, "atomicd/setup/v1/setup.proto", setuppb.File_atomicd_setup_v1_setup_proto.Path())
+	require.Equal(t, protoreflect.FullName("atomicd.setup.v1"), setuppb.File_atomicd_setup_v1_setup_proto.Package())
 }

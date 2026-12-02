@@ -1,9 +1,10 @@
 # Generates the Go types and gRPC clients for Atomic's contract into
-# internal/atomicpb. Run it with `go tool buf generate`; every generator is a
-# `tool` in go.mod, so nothing is installed system-wide.
+# internal/atomicpb, and for atomicd's setup service into
+# internal/atomicpb/setuppb. Run it with `go tool buf generate`; every
+# generator is a `tool` in go.mod, so nothing is installed system-wide.
 #
 # Nothing hand-written goes in internal/atomicpb: `clean: true` empties the
-# directory before every run.
+# directory, setuppb included, before every run.
 version: v2
 clean: true
 managed:
@@ -13,6 +14,14 @@ managed:
     # into one Go package here.
     - file_option: go_package
       value: github.com/Zaba505/atomic-doc-editor-poc/internal/atomicpb
+    # The setup service's files, and only those, go into their own package.
+    # A later override wins. `path` restricts this one to the files of the
+    # atomicd/proto module of buf.yaml, whose paths all start atomicd/; every
+    # path in Atomic's contract starts atomic/. (`module` can't do it: it takes
+    # a BSR name, registry/owner/name, and neither local module has one.)
+    - file_option: go_package
+      path: atomicd
+      value: github.com/Zaba505/atomic-doc-editor-poc/internal/atomicpb/setuppb
 plugins:
   - local: ["go", "tool", "protoc-gen-go"]
     out: internal/atomicpb
