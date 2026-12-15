@@ -103,8 +103,9 @@ jobs:
       - name: Test
         run: cargo test --manifest-path atomicd/Cargo.toml --locked
 
-  # Builds the Compose stack's three images (docs/sidecar.md §9) when a change
-  # touches what goes into them. It isn't part of the verify list: an uncached
+  # Builds the three images, the sidecar's, the editor's and the release CLI's
+  # that the end-to-end tests' init job runs (docs/sidecar.md §9, §12.9), when
+  # a change touches what goes into them. It isn't part of the verify list: an uncached
   # libatomic build takes minutes. A pull request that touches none of those
   # paths shows this job as skipped.
   image-inputs:
@@ -144,8 +145,8 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
 
-      - name: Check clone.sh and e2e-init.sh
-        run: shellcheck --shell=sh deploy/clone/clone.sh deploy/clone/e2e-init.sh
+      - name: Check e2e-init.sh
+        run: shellcheck --shell=sh deploy/atomic-cli/e2e-init.sh
 
       - name: Check the Compose files
         run: |
@@ -165,14 +166,14 @@ jobs:
           cache-from: type=gha,scope=atomicd
           cache-to: type=gha,mode=max,scope=atomicd
 
-      - name: Build the clone image
+      - name: Build the release CLI image
         uses: docker/build-push-action@v7
         with:
-          context: deploy/clone
-          tags: clone:ci
+          context: deploy/atomic-cli
+          tags: atomic-cli:ci
           load: true
-          cache-from: type=gha,scope=clone
-          cache-to: type=gha,mode=max,scope=clone
+          cache-from: type=gha,scope=atomic-cli
+          cache-to: type=gha,mode=max,scope=atomic-cli
 
       - name: Build the editor image
         uses: docker/build-push-action@v7
@@ -193,9 +194,10 @@ jobs:
             exit 1
           fi
 
-      - name: Check the clone image's atomic
+      # The image's entrypoint is atomic, so the arguments go straight to it.
+      - name: Check the release CLI image's atomic
         run: |
-          version=$(docker run --rm --entrypoint atomic clone:ci --version)
+          version=$(docker run --rm atomic-cli:ci --version)
           echo "$version"
           test "$version" = "atomic 0.22.1"
 

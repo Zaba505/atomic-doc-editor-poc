@@ -1,53 +1,33 @@
-# The editor, its sidecar and the clone job that makes the working copy
-# (docs/sidecar.md §5). Copy deploy/compose.env.example to .env, fill it in,
-# then run `docker compose up`.
+# The editor and its sidecar (docs/sidecar.md §12.9). Copy
+# deploy/compose.env.example to .env, fill it in, then run
+# `docker compose up --build`. Both services are long-running, and one `up`
+# starts them both.
 #
-#   1. clone runs once: it clones the project into the working copy when the
-#      working copy doesn't exist yet, and does nothing when it does.
-#   2. atomicd, the sidecar, starts once clone has succeeded.
-#   3. editor starts once the sidecar is healthy.
+#   1. atomicd, the sidecar, starts first. With no working copy yet it serves
+#      only setup and health, so it becomes healthy without one.
+#   2. editor starts once the sidecar is healthy. Until a working copy exists
+#      it serves the setup page, where you pick the workspace, the project and
+#      the view; the sidecar clones them into the working copy, and the editor
+#      then switches to editing. An existing working copy skips setup.
 #
-# Every service runs as the host user (SD13), and sees the working copy at the
+# Both services run as the host user (SD13), and see the working copy at the
 # same path, /workspace/${DOCEDIT_WORKCOPY}, under the host folder
-# DOCEDIT_HOST_WORKSPACE (SD12). Only clone and atomicd see the identity, and
-# only read-only. The editor is published on the host's 127.0.0.1 only
-# (SD14). With rootless Podman, add compose.podman.yaml.
+# DOCEDIT_HOST_WORKSPACE (SD12). Only atomicd sees the identity, and only
+# read-only. The editor is published on the host's 127.0.0.1 only (SD14). With
+# rootless Podman, add compose.podman.yaml.
 
 services:
-  clone:
-    build: deploy/clone
-    user: "${DOCEDIT_UID:?set DOCEDIT_UID to your user ID (id -u)}:${DOCEDIT_GID:?set DOCEDIT_GID to your group ID (id -g)}"
-    environment:
-      ATOMIC_CONFIG_DIR: /atomic-config
-      DOCEDIT_PROJECT_URL: ${DOCEDIT_PROJECT_URL:?set DOCEDIT_PROJECT_URL to the project to edit}
-      DOCEDIT_VIEW: ${DOCEDIT_VIEW:-dev}
-      DOCEDIT_WORKCOPY: ${DOCEDIT_WORKCOPY:-project}
-      DOCEDIT_CLONE_TIMEOUT: ${DOCEDIT_CLONE_TIMEOUT:-900}
-    volumes:
-      - type: bind
-        source: ${DOCEDIT_HOST_WORKSPACE:?set DOCEDIT_HOST_WORKSPACE to the host folder that holds the working copy}
-        target: /workspace
-        bind:
-          create_host_path: false
-      - type: bind
-        source: ${ATOMIC_HOST_CONFIG:?set ATOMIC_HOST_CONFIG to your Atomic config folder, normally ~/.atomic}
-        target: /atomic-config
-        read_only: true
-        bind:
-          create_host_path: false
-
   atomicd:
     build: atomicd
     user: "${DOCEDIT_UID:?set DOCEDIT_UID to your user ID (id -u)}:${DOCEDIT_GID:?set DOCEDIT_GID to your group ID (id -g)}"
-    depends_on:
-      clone:
-        condition: service_completed_successfully
     environment:
       ATOMIC_CONFIG_DIR: /atomic-config
       ATOMICD_SOCKET: /run/atomicd/atomicd.sock
       ATOMICD_REPOSITORY: /workspace/${DOCEDIT_WORKCOPY:-project}
       # Empty counts as unset: the store's default identity signs.
       ATOMICD_IDENTITY: ${ATOMICD_IDENTITY:-}
+      # How long a clone started from the setup page may take, in seconds.
+      ATOMICD_CLONE_TIMEOUT: ${ATOMICD_CLONE_TIMEOUT:-900}
     volumes:
       - type: bind
         source: ${DOCEDIT_HOST_WORKSPACE:?set DOCEDIT_HOST_WORKSPACE to the host folder that holds the working copy}
@@ -70,7 +50,8 @@ services:
       retries: 3
       start_period: 30s
     # A database lock wait lasts up to 30 s (ATOMIC_DB_LOCK_WAIT_MS), so a call
-    # in flight gets that long to finish after SIGTERM (docs/sidecar.md §3.7).
+    # in flight gets that long to finish after SIGTERM (docs/sidecar.md §3.7),
+    # and a clone in flight gets that long to clean up (§12.3).
     stop_grace_period: 40s
 
   editor:
@@ -80,7 +61,6 @@ services:
       atomicd:
         condition: service_healthy
     environment:
-      DOCEDIT_PROJECT_URL: ${DOCEDIT_PROJECT_URL:?set DOCEDIT_PROJECT_URL to the project to edit}
       DOCEDIT_WORKDIR: /workspace/${DOCEDIT_WORKCOPY:-project}
       DOCEDIT_ATOMICD_SOCKET: /run/atomicd/atomicd.sock
       # A container can't be reached on its own loopback, so the editor

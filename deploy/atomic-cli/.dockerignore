@@ -1,0 +1,4 @@
+# The release CLI image's build context is deploy/atomic-cli/. Only the
+# e2e-init target needs a file from it: e2e-init.sh.
+*
+!e2e-init.sh

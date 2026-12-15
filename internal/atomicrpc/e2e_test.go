@@ -7,7 +7,7 @@
 //	docker compose -f compose.yaml -f compose.e2e.yaml up --build --abort-on-container-exit --exit-code-from e2e
 //
 // They run in the order they are written, on the one repository the init job
-// made (deploy/clone/e2e-init.sh), and each one starts from what the one
+// made (deploy/atomic-cli/e2e-init.sh), and each one starts from what the one
 // before it left. None of them is parallel.
 //
 // This file is the tests' edge: it is the only place that reads the

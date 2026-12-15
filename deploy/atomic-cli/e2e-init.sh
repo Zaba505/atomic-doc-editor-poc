@@ -1,11 +1,12 @@
 #!/bin/sh
 # e2e-init.sh: the init job of compose.e2e.yaml (docs/sidecar.md §9, SC13).
 #
-# It stands in for the clone job. Instead of cloning a project, it makes a
-# throwaway identity and a local repository for the end-to-end tests, inside
-# the two named volumes compose.e2e.yaml mounts: /workspace, which holds the
-# working copy, and $ATOMIC_CONFIG_DIR, which holds the identity. It never
-# sees the host's ~/.atomic or a host folder, and needs no network.
+# Instead of a cloned project, it makes a throwaway identity and a local
+# repository for the end-to-end tests, inside the two named volumes
+# compose.e2e.yaml mounts: /workspace, which holds the working copy, and
+# $ATOMIC_CONFIG_DIR, which holds the identity. The sidecar starts on that
+# working copy already READY, so setup is skipped. It never sees the host's
+# ~/.atomic or a host folder, and needs no network.
 #
 # Each run starts from empty volumes, so the tests always meet the same
 # repository:

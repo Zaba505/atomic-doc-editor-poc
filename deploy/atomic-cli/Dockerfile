@@ -1,9 +1,9 @@
 # syntax=docker/dockerfile:1
 
-# The clone job (docs/sidecar.md §5.2): the atomic 0.22.1 release CLI, run once
-# by Compose to clone the project into /workspace/<name> when it isn't there
-# yet. clone.sh says what it does. The e2e-init target is the end-to-end
-# tests' init job, on the same atomic; e2e-init.sh says what it does.
+# The release CLI image (docs/sidecar.md §12.9): the atomic 0.22.1 release
+# CLI, with atomic as its entrypoint. The stack doesn't run it; atomicd clones
+# the project itself (§12.5). The e2e-init target is the end-to-end tests' init
+# job, on the same atomic; e2e-init.sh says what it does.
 
 # The download stage fetches and checks the release archive, so that curl
 # never reaches the image the job runs in.
@@ -46,8 +46,8 @@ RUN set -eu; \
     tar -xzf "$archive" -C /opt/atomic; \
     test -x /opt/atomic/atomic
 
-# The atomic stage is the image both jobs run in: atomic and jq, and nothing
-# else.
+# The atomic stage is what both images are built on: atomic and jq, and
+# nothing else.
 FROM debian:bookworm-slim AS atomic
 
 RUN apt-get update \
@@ -56,6 +56,8 @@ RUN apt-get update \
 
 COPY --from=download /opt/atomic/ /opt/atomic/
 ENV PATH="/opt/atomic:$PATH"
+
+ENTRYPOINT ["atomic"]
 
 # The end-to-end tests' init job (compose.e2e.yaml, docs/sidecar.md §9): the
 # same atomic, with e2e-init.sh as its entrypoint. Only compose.e2e.yaml
@@ -66,10 +68,6 @@ COPY --chmod=0755 e2e-init.sh /usr/local/bin/e2e-init.sh
 
 ENTRYPOINT ["/usr/local/bin/e2e-init.sh"]
 
-# The clone job. It is the last stage, so it is what a build that names no
-# target, such as compose.yaml's, gets.
-FROM atomic AS clone
-
-COPY --chmod=0755 clone.sh /usr/local/bin/clone.sh
-
-ENTRYPOINT ["/usr/local/bin/clone.sh"]
+# The release CLI. It is the last stage, so it is what a build that names no
+# target, such as the images CI job's, gets.
+FROM atomic AS atomic-cli
