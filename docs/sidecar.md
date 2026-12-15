@@ -913,13 +913,13 @@ README describes the single-invocation flow, and SC15 (#83) re-checks the stack 
 
 | Key | Issue | Story | Blocked by | Size | Notes |
 |---|---|---|---|---|---|
-| SC26 | {{SC26}} | **editor**: show files read-only, without save or record | SC23, #115 | M | Removes the changes page |
-| SC27 | {{SC27}} | **editor**: remove push and view creation and switching | SC26 | M | Removes `DOCEDIT_PUSH_TIMEOUT` |
-| SC28 | {{SC28}} | **atomicd**: serve atomic's methods read-only | SC27 | M | Deletes `HostMutation` and `HostSync` |
-| SC29 | {{SC29}} | **setup**: ask for the org on the setup page | #115 | M | Adds `org` to the setup messages; atomicd ignores it until SC30 |
-| SC30 | {{SC30}} | **atomicd**: list and clone public projects anonymously | SC29 | L | Adds `ATOMICD_SERVER_URL` and `ATOMICD_SINGLE_TENANT` |
-| SC31 | {{SC31}} | **atomicd**: drop the identity | SC28, SC30 | M | Reserves `Server.identity`; removes the setup page's identity rows |
-| SC32 | {{SC32}} | **compose**: run the stack without an identity | SC23, SC27, SC31 | S | **Requires Docker or Podman** |
+| SC26 | [#118](https://github.com/Zaba505/atomic-doc-editor-poc/issues/118) | **editor**: show files read-only, without save or record | SC23, #115 | M | Removes the changes page |
+| SC27 | [#119](https://github.com/Zaba505/atomic-doc-editor-poc/issues/119) | **editor**: remove push and view creation and switching | SC26 | M | Removes `DOCEDIT_PUSH_TIMEOUT` |
+| SC28 | [#120](https://github.com/Zaba505/atomic-doc-editor-poc/issues/120) | **atomicd**: serve atomic's methods read-only | SC27 | M | Deletes `HostMutation` and `HostSync` |
+| SC29 | [#121](https://github.com/Zaba505/atomic-doc-editor-poc/issues/121) | **setup**: ask for the org on the setup page | #115 | M | Adds `org` to the setup messages; atomicd ignores it until SC30 |
+| SC30 | [#122](https://github.com/Zaba505/atomic-doc-editor-poc/issues/122) | **atomicd**: list and clone public projects anonymously | SC29 | L | Adds `ATOMICD_SERVER_URL` and `ATOMICD_SINGLE_TENANT` |
+| SC31 | [#123](https://github.com/Zaba505/atomic-doc-editor-poc/issues/123) | **atomicd**: drop the identity | SC28, SC30 | M | Reserves `Server.identity`; removes the setup page's identity rows |
+| SC32 | [#124](https://github.com/Zaba505/atomic-doc-editor-poc/issues/124) | **compose**: run the stack without an identity | SC23, SC27, SC31 | S | **Requires Docker or Podman** |
 
 ---
 
