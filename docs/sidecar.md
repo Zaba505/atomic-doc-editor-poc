@@ -2,7 +2,8 @@
 
 - **Status:** the design the sidecar stories are cut from. Nothing here is implemented yet.
 - **Date:** 2026-11-30. Amended 2026-12-01 with section 12, runtime setup, after the owner's
-  feedback from the manual acceptance run (#83).
+  feedback from the manual acceptance run (#83). Amended 2026-12-14 with section 13: public
+  projects, a read-only editor, and no identity.
 - **Targets:** libatomic and the `atomic` CLI 0.22.1 (rev `bf9893a`, tag `v0.22.1`), Rust 1.98.0,
   tonic 0.12, and the Go toolchain and humus versions in [`go.mod`](../go.mod).
 - **Relation to [docs/design.md](design.md):** this design replaces the atomic CLI adapter
@@ -11,9 +12,10 @@
   the hypermedia UI and the dirty model (§5), the session and request guards (§8.1), and the
   editor's gates (D2–D5, D8–D10, D13, D14, D17, D19, D20).
 - **Location:** this file is `docs/sidecar.md`. Stories cite it by section number and heading,
-  for example "docs/sidecar.md §3.5 Signing records". The numbering of sections 1 to 12 is
-  stable. Section 12 supersedes parts of sections 1 to 9; each superseded passage carries a note
-  that names the replacing subsection, and the text below the note stays as the record.
+  for example "docs/sidecar.md §3.5 Signing records". The numbering of sections 1 to 13 is
+  stable. Section 12 supersedes parts of sections 1 to 9, and section 13 parts of sections 1 to
+  12; each superseded passage carries a note that names the replacing subsection, and the text
+  below the note stays as the record.
 
 **How the claims were established.** The statements about Atomic were established by reading
 Atomic's source at commit `bf9893adb57dccbaa8f7e14277e02d060d74bf53`, and by one experiment with
@@ -23,7 +25,7 @@ statement carries a provenance tag:
 | Tag | Provenance |
 |---|---|
 | **[src]** | Read in Atomic's source at the pinned commit. Paths are relative to the root of [atomicdotdev/atomic](https://github.com/atomicdotdev/atomic/tree/bf9893adb57dccbaa8f7e14277e02d060d74bf53). |
-| **[lab]** | A targeted experiment with atomic 0.22.1, run to settle one question. |
+| **[lab]** | A targeted experiment with atomic 0.22.1, run to settle one question. §13.4's ran on 2026-12-14 with the 0.23.2 CLI and `curl`, against atomic.storage. |
 | **[host]** | This repository's own code, or Go's, tonic's or Docker Compose's documented behaviour, or podman-compose 1.6.0's source (`podman_compose.py`). |
 | **[owner]** | Reported by the owner from their own machine (Fedora, SELinux enforcing, Podman 5.8, podman-compose 1.6.0). |
 | **UNVERIFIED** | Not confirmed. Each one names the story (section 10) that confirms it. |
@@ -66,6 +68,9 @@ The premise turned out reversed, and the conclusion still holds:
 The goal is to prove that pattern end to end with the existing editor as its first client: a
 process that owns the working copy's files, a sidecar that owns every Atomic operation and the
 signing identity, and a socket between them that carries only the official contract.
+
+> **Changed by §13.** The sidecar now holds no identity and only reads; the editor only shows
+> files. Section 13 keeps the pattern and drops the signing and the writes.
 
 ### 1.3 In scope
 
@@ -132,6 +137,24 @@ The owner then decided how (section 12 is the design):
 This reverses the clone decision above ("One-shot CLI container"): the one-shot job is what kept
 the stack from starting with one command under podman-compose (§12.9).
 
+**Decisions of 2026-12-14** (section 13 is the design). After learning that atomic.storage serves
+public projects without credentials, the owner asked, verbatim:
+
+- "lets plan stories to refactor this project to remove identity integration and support cloning
+  for only public projects"
+- "instead of a `clone` init container, lets define a custom gRPC service and attach it to the
+  `atomicd` server so I can achieve the desired architecture which is just having the UX container
+  communicate with the the Atomic sidecar"
+
+Section 12's setup service already is that custom service, and SC23 (#107) removes the clone job.
+The owner then decided:
+
+- **Push:** removed (answered "Remove push").
+- **Recording:** none. "Lets make it read only for now and I'll return to adding edit support
+  later". The editor stops saving, recording, pushing, creating views and switching views.
+- **The org:** typed on the setup page (answered "Typed on the setup page"), with the server URL
+  as an atomicd setting defaulting to `https://atomic.storage`.
+
 ### 1.6 Decisions this design makes
 
 | # | Decision | Why |
@@ -170,6 +193,8 @@ the stack from starting with one command under podman-compose (§12.9).
 - **SD12** still holds for the path. Its reason changes: atomicd clones into an existing empty
   directory itself (§12.7), so the working copy no longer has to be removable.
 
+**Section 13 adds SD24 to SD26** (§13.2), and supersedes SD4, SD5, SD6 and SD15 there.
+
 ---
 
 ## 2. Architecture
@@ -207,6 +232,9 @@ The editor never sees the identity directory, and has no Atomic binary and no At
 > **Superseded in part by §12.** There is no `clone` container. `atomicd` also serves its own
 > setup service, and clones the project the user picks in the editor. Only `atomicd` mounts
 > `/atomic-config`.
+
+> **Superseded in part by §13.1.** No container mounts `/atomic-config` or holds an identity,
+> atomicd reaches atomic.storage anonymously, and the editor mounts `/workspace` read-only.
 
 ### 2.2 Repository layout
 
@@ -280,6 +308,10 @@ atomicd healthcheck --socket <path>
 > `UNCONFIGURED` instead of stopping it. A new `--clone-timeout <seconds>` (`ATOMICD_CLONE_TIMEOUT`,
 > default 900) bounds a clone.
 
+> **Changed by §13.3.** `--identity` and `ATOMICD_IDENTITY` are removed, and `--server-url`
+> (`ATOMICD_SERVER_URL`) and `--single-tenant` (`ATOMICD_SINGLE_TENANT`) are added.
+> `ATOMIC_CONFIG_DIR` names a directory private to atomicd's container.
+
 ### 3.3 Services served, and the method allowlist
 
 The sidecar registers the generated servers for DaemonService (`DaemonImpl`),
@@ -312,6 +344,10 @@ stay denied. The allowlist is a constant in the sidecar, not a setting.
 > `…/ListRemoteViews` and `…/StartClone`. Before the sidecar is `READY`, only Health,
 > GetCapabilities and those five are served (§3.4, check 6).
 
+> **Superseded by §13.3.** The allowlist is read-only: GetChange, Record, CreateView,
+> SwitchView and PushChanges leave it, RepositoryMutationService isn't registered, and
+> SyncService is `SyncImpl` behind check 5's guard.
+
 ### 3.4 Caller and contract checks
 
 A tower layer wraps the router (`Server::builder().layer(…)`). An interceptor can't see the
@@ -337,6 +373,9 @@ method path, because tonic strips it before interceptors run [src]. For each req
    denied method is still `PERMISSION_DENIED` in every phase.
 
 ### 3.5 Signing records
+
+> **Superseded by §13.3.** atomicd records nothing and holds no identity, so `HostMutation` is
+> deleted. The findings below stay as the record, and B1 still stands.
 
 **libatomic's Record handler never signs.** `MutationImpl::record` builds `RecordOptions` without
 `with_signing_identity`; `Repository::record` signs only when that option is set; and nothing in
@@ -368,6 +407,8 @@ author, not a signature. Section 7 lists it as a finding to report upstream.
   identity is missing or has no secret key.
 
 ### 3.6 Push credentials
+
+> **Superseded by §13.3.** There is no push. `HostSync` is deleted.
 
 `HostSync` implements SyncService by wrapping `SyncImpl`:
 
@@ -415,7 +456,12 @@ same repository would have two separate gates in one process [src].
 > cancels a clone in progress. The identity is still loaded at step 3, and a missing identity
 > still stops the sidecar.
 
+> **Changed by §13.3.** Step 3, loading the identity, is gone.
+
 ### 3.8 Testing
+
+> **Changed by §13.9.** No test creates an identity. The signature and push tests go with what
+> they tested.
 
 - **Fixtures:**
   - Integration tests create a repository with `atomic_repository::Repository::init` in a
@@ -465,7 +511,14 @@ type Dialer interface {
 - Record and Push carry `RequestMeta.request_id`, a UUIDv4 read from `Host.Random`. libatomic
   doesn't check it [src]; it is sent because the contract requires it.
 
+> **Changed by §13.7.** There is no push, so no `DOCEDIT_PUSH_TIMEOUT`, and no Record or Push to
+> carry a request ID.
+
 ### 4.3 Operation mapping
+
+> **Changed by §13.7.** `Remotes`, `Record`, `CreateView`, `SwitchView` and `Push` leave
+> `editor.Repo`, and the push results below no longer apply. Startup verification still reads
+> `origin` through ListRemotes.
 
 | `editor.Repo` / bootstrap | RPC | Request | Result |
 |---|---|---|---|
@@ -497,6 +550,9 @@ PENDING_UNTRACK → `pending_untrack`/`U` [src]. Entries are sorted by path. The
 `workspace.Path.String()` gives them. The handler doesn't normalise them [src].
 
 ### 4.4 Errors
+
+> **Changed by §13.7.** The rows that only Record, the view mutations and Push produce go, with
+> the unsigned-change check.
 
 libatomic sends no error details. Every handler error is a gRPC code plus a message
 `atomic:<CODE>: <text>`, where `<CODE>` is an `ErrorCode` name [src]. `atomicrpc` parses the
@@ -551,6 +607,8 @@ Startup no longer clones (SD11). `bootstrap.Verify` replaces `bootstrap.EnsureWo
 D20) until the first push in that run.
 
 ### 4.6 Identity in the editor
+
+> **Superseded by §13.7.** The editor names no identity anywhere.
 
 - `editor.Repo` drops `Whoami` and `IdentityByName`, and the editor no longer has an identity
   setting.
@@ -612,6 +670,9 @@ atomic.storage with the read-only mount; if the CLI must write, the fix is a rea
 
 ### 5.3 Volumes, users and mounts
 
+> **Changed by §13.8.** Nothing mounts `${ATOMIC_HOST_CONFIG}`, and the editor mounts
+> `/workspace` read-only.
+
 - `${DOCEDIT_HOST_WORKSPACE}` is a host folder that holds the working copy, mounted at
   `/workspace`. It must exist and must not be inside a Git checkout (design.md §6).
 - The working copy is `/workspace/${DOCEDIT_WORKCOPY:-project}` in all three containers (SD12).
@@ -656,6 +717,10 @@ atomic.storage with the read-only mount; if the CLI must write, the fix is a rea
 > and from every service. `DOCEDIT_CLONE_TIMEOUT` becomes atomicd's `ATOMICD_CLONE_TIMEOUT`
 > (default 900). The editor gains `DOCEDIT_SIDECAR_WAIT` (default 60 s). The tables below are the
 > record of the clone-job design.
+
+> **Changed by §13.3 and §13.8.** `ATOMIC_HOST_CONFIG`, `ATOMICD_IDENTITY` and
+> `DOCEDIT_PUSH_TIMEOUT` are removed. atomicd gains `ATOMICD_SERVER_URL` and
+> `ATOMICD_SINGLE_TENANT`, and its `ATOMIC_CONFIG_DIR` names a private directory.
 
 **The `.env` file Compose reads** (`deploy/compose.env.example` documents each value):
 
@@ -713,6 +778,10 @@ had to build or work around, because Atomic doesn't provide it.
 | W17 | No RPC lists workspaces or projects. The management client, `StorageClient`, is public in `atomic-remote`, but resolving which server, org and identity to use (`build_client_with_org`) lives only in the CLI [src]. | atomicd repeats the CLI's resolution, about 60 lines, over `atomic-config` and `atomic-remote` (§12.4). |
 | W18 | The CLI's clone is about 1,400 lines in a binary-only crate, and its library pieces aren't composed anywhere else; when the requested view is missing it makes an empty view and succeeds. | atomicd ports the atomic-api path, and refuses a view the remote doesn't list (§12.5). |
 
+> **Changed by §13.** The code behind W5 and W6 is deleted, because nothing records or pushes.
+> W10 and W16 no longer affect the PoC. W17's workaround becomes atomicd's own anonymous GETs
+> (§13.4). The rows stay as findings for the discussion.
+
 **Findings to report as issues upstream**, separately from the discussion:
 
 | # | Finding | Evidence |
@@ -727,6 +796,8 @@ had to build or work around, because Atomic doesn't provide it.
 
 > **Extended by §12.10** for the setup service: the same socket boundary, the caller never sends a
 > URL, and every message is redacted.
+
+> **Changed by §13.6.** No container holds a secret key or a token.
 
 - **The socket is the boundary:**
   - It lives on a named volume that only `atomicd` and `editor` mount, with mode 0660.
@@ -773,6 +844,7 @@ had to build or work around, because Atomic doesn't provide it.
     build takes minutes.
 - **Runtime setup** adds its own tests (§12.11) and an end-to-end variant with no working copy
   (SC24). It changes the verify list only if SC20 needs a second generated-code path (§12.2).
+- **Section 13** changes the tests as §13.9 says. The verify list doesn't change.
 
 ---
 
@@ -829,6 +901,26 @@ README describes the single-invocation flow, and SC15 (#83) re-checks the stack 
 | SC23 | [#107](https://github.com/Zaba505/atomic-doc-editor-poc/issues/107) | **compose**: start the sidecar and the editor with one compose invocation and no project settings | SC13, SC19, SC22 | M | **Requires Docker or Podman**; removes the clone job |
 | SC24 | [#108](https://github.com/Zaba505/atomic-doc-editor-poc/issues/108) | **e2e**: exercise the setup service against the real sidecar with no working copy | SC13, SC23 | M | **Requires Docker** |
 
+**Public projects, read-only, no identity (section 13)** adds seven stories, SC26 to SC32. SC25 is
+#115's. SC26 and SC29 wait for #115, which rewrites `internal/atomicrpc`, and SC26 also for SC23
+(#107), which changes the end-to-end tests. They change three open stories:
+
+- **SC24 (#108)** is blocked by SC32 too. It drops its throwaway identity and `config.toml`, and
+  passes an org in every setup call (§13.9).
+- **SC14 (#82)** is blocked by SC32 too. The README describes public projects, a read-only editor
+  and no identity.
+- **SC15 (#83)** checks a public project anonymously, with no identity on the host.
+
+| Key | Issue | Story | Blocked by | Size | Notes |
+|---|---|---|---|---|---|
+| SC26 | {{SC26}} | **editor**: show files read-only, without save or record | SC23, #115 | M | Removes the changes page |
+| SC27 | {{SC27}} | **editor**: remove push and view creation and switching | SC26 | M | Removes `DOCEDIT_PUSH_TIMEOUT` |
+| SC28 | {{SC28}} | **atomicd**: serve atomic's methods read-only | SC27 | M | Deletes `HostMutation` and `HostSync` |
+| SC29 | {{SC29}} | **setup**: ask for the org on the setup page | #115 | M | Adds `org` to the setup messages; atomicd ignores it until SC30 |
+| SC30 | {{SC30}} | **atomicd**: list and clone public projects anonymously | SC29 | L | Adds `ATOMICD_SERVER_URL` and `ATOMICD_SINGLE_TENANT` |
+| SC31 | {{SC31}} | **atomicd**: drop the identity | SC28, SC30 | M | Reserves `Server.identity`; removes the setup page's identity rows |
+| SC32 | {{SC32}} | **compose**: run the stack without an identity | SC23, SC27, SC31 | S | **Requires Docker or Podman** |
+
 ---
 
 ## 11. Risks and open questions
@@ -848,6 +940,9 @@ README describes the single-invocation flow, and SC15 (#83) re-checks the stack 
 | R11 | **A single `up` still fails under podman-compose** for a reason this design didn't see, for example the health condition or the named socket volume. | §12.9 relies on podman-compose's own source [host], and the editor waits for the sidecar itself (`DOCEDIT_SIDECAR_WAIT`). UNVERIFIED on the owner's machine; SC23 runs the single invocation on a Podman host, and SC15 (#83) checks it again. |
 | R12 | **The server profile** in the owner's `config.toml` isn't what §12.4 assumes: no `default_org`, a `single_tenant` server, or a profile bound to another identity. | The resolution is the CLI's own [src], and `atomic workspace list` works on the owner's machine [owner]. A profile bound to another identity is refused with a message that names both (§12.4). |
 | R13 | **Listing and cloning need the network** inside the sidecar's container, which until now only pushed. | Nothing in the stack limits egress today. SC23 lists workspaces from inside the container on a real host. |
+| R14 | **An org with more than 20 public workspaces, or a workspace with more than 20 public projects,** shows only the first 20, as the CLI does (§13.4). | Accepted for the PoC. The query parameter for the next page is UNVERIFIED; reading `metadata.totalPages` and asking for more is a later story if it matters. |
+| R15 | **atomic.storage answers anonymous requests differently** from §13.4: a private project's status code, a rate limit, or a minimum client version that refuses 0.22.1 without a token. | §13.4's checks used the 0.23.2 CLI and `curl`. SC30 runs the real listing and clone when its machine has network access, and SC15 (#83) by hand. |
+| R16 | **Something atomicd calls writes to `ATOMIC_CONFIG_DIR`** during a clone, as the CLI's anonymous clone wrote `identities/config.toml` and `logs/` into its empty one [lab]. | The directory is private to the container and writable (§13.3), so a write fails nothing and leaks nothing. SC31 checks what lands there. |
 
 **Open questions for the owner:**
 
@@ -857,10 +952,14 @@ README describes the single-invocation flow, and SC15 (#83) re-checks the stack 
   project creation.
 - **Q2. More than one org or server profile.** Setup lists the workspaces of the default org on
   the default server profile only, as the CLI does without `--org` or `--server` (§12.4). Should
-  the picker start with the org instead?
+  the picker start with the org instead? *Answered by SD26 (§13.2): the page asks for the org
+  first, and the server is a setting.*
 - **Q3. Changing the project later.** `READY` is final until the stack stops (§12.3); switching
   projects means removing the working copy. Is that enough for the PoC, or should setup offer
   "start over"?
+- **Q4. Editing again** (§13.7). When editing comes back, who authors a recorded change: a name
+  and email set on atomicd, the user in the record form, or an identity again? And does push
+  come back, which needs an identity? Section 13 leaves both open.
 
 ---
 
@@ -887,6 +986,9 @@ and amends §3, §4.5, §5, §6 and §8, which carry notes pointing here.
 
 The editor sends slugs and a view name, never a URL (SD18). The identity, the token and the
 project's URL are made and used inside the sidecar.
+
+> **Changed by §13.5.** The page asks for the org first, and every call carries it. There is no
+> identity and no token.
 
 ### 12.2 The setup service
 
@@ -990,6 +1092,9 @@ message StartCloneRequest { string workspace = 1; string project = 2; string vie
 These names are the design. SC17 may rename a field for the generators, and says so in its pull
 request.
 
+> **Changed by §13.5.** The requests and `Choice` gain `org`, `Server.identity` is reserved, and
+> `REASON_CONFIG` and `REASON_AUTH` are no longer sent.
+
 **Phases per method:**
 
 | Method | `UNCONFIGURED` | `CLONING` | `READY` |
@@ -1018,6 +1123,9 @@ The prefix matters most for `UNAVAILABLE`: without one, it means the sidecar its
 as the state's `last_failure`.
 
 ### 12.3 atomicd's lifecycle
+
+> **Changed by §13.3.** There is no identity to load at startup, and the configuration gains
+> `--server-url` and `--single-tenant`.
 
 **Startup** keeps §3.7's steps 1 to 3: the socket, its mode and the identity. A missing identity
 still stops the sidecar. Step 4 now inspects `ATOMICD_REPOSITORY`:
@@ -1058,6 +1166,9 @@ killed before then leaves the marker, and the next start cleans up.
 - `ATOMIC_CONFIG_DIR`: as §3.2. Setup also reads its `config.toml` (§12.4).
 
 ### 12.4 Listing: reaching atomic.storage
+
+> **Superseded by §13.4.** No `config.toml`, no identity and no token: the server is
+> `ATOMICD_SERVER_URL`, the org comes from the request, and every call is anonymous.
 
 atomicd resolves the server exactly as the CLI's `build_client_with_org` and
 `resolve_org_with_server` do (`atomic-cli/src/commands/client.rs`) [src], without the `--org` and
@@ -1109,6 +1220,9 @@ The calls:
   atomicd doesn't.
 
 ### 12.5 Cloning
+
+> **Changed by §13.4.** The clone sends no token, and builds the project URL from
+> `ATOMICD_SERVER_URL` and the request's org.
 
 `HostClone` is a port of the atomic-api path of `atomic-cli/src/commands/clone/command.rs`
 (SD19). Its header names the file and the pinned commit, as `HostMutation`'s does (§3.5).
@@ -1201,6 +1315,9 @@ between steps, and reports `REASON_TIMEOUT` once the current step returns.
 
 ### 12.8 The editor
 
+> **Changed by §13.5 and §13.7.** The setup page asks for the org first, the identity and the
+> `REASON_AUTH` and `REASON_CONFIG` rows go, and the editor it switches to is read-only.
+
 **Packages:**
 
 | Package | Change |
@@ -1277,6 +1394,9 @@ picks one (§1.5). After a failed clone, the user's own last choice is selected.
 
 ### 12.9 Compose
 
+> **Changed by §13.8.** `/atomic-config`, `ATOMIC_HOST_CONFIG` and `ATOMICD_IDENTITY` go, and the
+> editor mounts `/workspace` read-only.
+
 **Services:**
 
 | Service | Starts after | Mounts |
@@ -1316,6 +1436,8 @@ picks one (§1.5). After a failed clone, the user's own last choice is selected.
 
 ### 12.10 Security
 
+> **Changed by §13.6.** There is no identity and no token, and an org has its own input rule.
+
 - **The same boundary.** The setup service is on the same socket, behind the same checks (§3.4):
   the peer UID, the allowlist (now with the five setup methods), the contract version header
   (the Go client sends it on every call), and no credential metadata.
@@ -1344,6 +1466,9 @@ picks one (§1.5). After a failed clone, the user's own last choice is selected.
   and no other, and refuses a server profile bound to another identity (§12.4).
 
 ### 12.11 Testing
+
+> **Changed by §13.9.** The server is `ATOMICD_SERVER_URL`, no test creates an identity, and the
+> stub checks that no request carries `Authorization`.
 
 **Rust,** in-process, with §3.8's fixtures and nothing beyond loopback:
 
@@ -1394,3 +1519,299 @@ A successful clone needs atomic.storage, so SC15 (#83) covers it by hand.
 
 **The verify list** doesn't change, unless SC20 finds that the per-module override doesn't work
 (§12.2).
+
+---
+
+## 13. Public projects, read-only, no identity
+
+This section designs the owner's decisions of 2026-12-14 (§1.5): no Atomic identity anywhere,
+only public projects, and an editor that only reads. It supersedes the identity, signing and push
+parts of sections 3 to 8 and 12, which carry notes pointing here. SD23 and SC25 belong to #115,
+which was planned before this section, so this one starts at SD24 and SC26.
+
+### 13.1 What the stack is now
+
+```
+ browser (htmx, app.js)
+   │  HTTPS on 127.0.0.1:<port>, published by Compose; session cookie (unchanged)
+   ▼
+ ┌─ container: editor ──────────────────────────────┐
+ │ setup pages, then the read-only editor            │
+ │ reads /workspace/<name> (mounted read-only)       │
+ └───────────────┬──────────────────────────────────┘
+                 │ gRPC over a Unix socket (volume: atomicd-socket)
+                 ▼
+ ┌─ container: atomicd ─────────────────────────────┐
+ │ tower layer: peer UID, read-only allowlist,       │
+ │ contract version, phase                           │
+ │ libatomic's read handlers + SetupService          │
+ │ no identity, no Atomic config from the host       │
+ └───────────────┬──────────────────────────────────┘
+                 │ HTTPS, anonymous: list and clone public projects
+                 ▼
+          <org>.atomic.storage
+
+ bind mount: ${DOCEDIT_HOST_WORKSPACE} → /workspace   (atomicd rw, editor ro)
+```
+
+- **The editor talks only to atomicd.** It has no Atomic code, never calls atomic.storage, and
+  has no way to change the working copy.
+- **atomicd is the only process with Atomic code,** and the only one that reaches atomic.storage.
+  Its one write is the clone (§12.5).
+- **Nothing holds a secret.** No container mounts `~/.atomic`, and no request carries a token.
+
+### 13.2 Decisions
+
+| # | Decision | Why |
+|---|---|---|
+| SD24 | **No identity, public projects only.** atomicd loads no identity, mints no token and sends no `Authorization` header. It lists and clones anonymously, which atomic.storage allows for public projects only. | Decided by the owner (§1.5). Anonymous reads work: atomic.storage answers the listing calls and `refs/views` without credentials, with public entries only, and the release CLI clones a public project with an empty config directory [lab, §13.4]. |
+| SD25 | **The sidecar is read-only.** atomicd serves no Atomic method that writes. Its only write is StartClone's (§12.5). The editor shows files, the tree and the views, and changes nothing: no save, record, push, view creation or view switch. | Decided by the owner: "make it read only for now", with editing to come back later (§1.5). Push can't work without an identity anyway: anonymous access is read-only. Switching views rewrites the working copy, and a clone brings one view. |
+| SD26 | **The user types the org; the server is a setting.** The setup page asks for the org first. atomicd's `ATOMICD_SERVER_URL` names the server, default `https://atomic.storage`, and `ATOMICD_SINGLE_TENANT` marks a server whose URL is already the org's. | Decided by the owner (§1.5). The org came from the identity's `config.toml` profile, or from the identity's name (§12.4), and neither exists now. It answers Q2 (§11). |
+
+**Earlier decisions that this section changes.** Their rows in §1.6 stay as the record:
+
+- **SD4, SD5 and SD6** are superseded by SD24 and SD25: there is no identity, no Record handler
+  and no push.
+- **SD15** no longer applies: nothing records.
+- **SD16 and SD17** still hold. The five setup methods keep their names, and their requests gain
+  an `org` (§13.5).
+- **SD18** still holds, for a new reason: there is no credential to send anywhere, but a URL from
+  the caller would let anyone who can open the socket make atomicd fetch any URL. An org can only
+  pick a subdomain of the configured server.
+- **SD19** still holds, without the token (§13.4).
+
+### 13.3 The read-only sidecar (SD25)
+
+**Services.** atomicd registers DaemonService (`DaemonImpl`), RepositoryQueryService
+(`QueryImpl`), ViewService (`ViewImpl`), SyncService (`SyncImpl`, behind §3.4's missing-repository
+guard) and its own SetupService. It no longer registers RepositoryMutationService. `HostMutation`
+(§3.5) and `HostSync` (§3.6) are deleted, with the code copied from libatomic for them (W5, W6).
+
+**The allowlist:**
+
+| Method | Used for |
+|---|---|
+| `/atomic.DaemonService/Health` | the healthcheck |
+| `/atomic.DaemonService/GetCapabilities` | the version check (§4.5) |
+| `/atomic.DaemonService/ResolveRepository` | the `RepositoryRef` (§4.5) |
+| `/atomic.RepositoryQueryService/Status` | file states, and the tracked check (§4.3) |
+| `/atomic.ViewService/ListViews` | views |
+| `/atomic.SyncService/ListRemotes` | the project, from `origin` (§4.5) |
+| the five setup methods | setup (§12.2) |
+
+GetChange, Record, CreateView, SwitchView and PushChanges leave it, and get `PERMISSION_DENIED`
+in every phase, like any other method off the list (§3.4, check 2).
+
+**Lifecycle.** §3.7's startup loses step 3, loading the identity. A missing identity no longer
+stops atomicd, because none is looked for.
+
+**Configuration:**
+
+- **Removed:** `--identity` and `ATOMICD_IDENTITY`.
+- **Added:**
+  - `--server-url <url>` / `ATOMICD_SERVER_URL`: the server, default `https://atomic.storage`.
+    It must be an absolute `http` or `https` URL with a host, no userinfo, no query, no fragment,
+    and an empty path or `/`. Anything else stops atomicd at startup, naming the flag, like
+    `--repository`.
+  - `--single-tenant` / `ATOMICD_SINGLE_TENANT`: a boolean, default false. With it, the server URL
+    is used unchanged as every org's URL, as a `single_tenant` profile is [src]. Tests use it to
+    reach a stub on 127.0.0.1, which has no subdomains.
+- **`ATOMIC_CONFIG_DIR`** is still required, because libatomic falls back to `$HOME/.atomic`
+  without it [src]. It now names a directory private to atomicd's container, never the host's
+  `~/.atomic`: the atomicd image creates `/atomicd-config` the way it creates `/run/atomicd`, and
+  Compose sets `ATOMIC_CONFIG_DIR=/atomicd-config` without mounting anything there. atomicd itself
+  never reads it. UNVERIFIED whether anything atomicd calls writes there during a clone; SC31
+  checks.
+
+### 13.4 Reaching atomic.storage anonymously (SD24, SD26)
+
+This replaces §12.4's resolution. Every call resolves from scratch:
+
+1. **Server:** `ATOMICD_SERVER_URL`.
+2. **Org:** the request's `org`, checked against §13.6's rules before anything else.
+3. **Org URL:** `<scheme>://<org>.<host>[:port]`, or the server URL unchanged with
+   `ATOMICD_SINGLE_TENANT`, as `ServerConfig::org_base_url` builds it [src].
+4. **No credentials.** No identity store is opened, no token is minted, and no request carries an
+   `Authorization` header.
+
+**The calls:**
+
+| Method | atomic.storage call |
+|---|---|
+| ListWorkspaces | `GET <org url>/workspaces` |
+| ListProjects | `GET <org url>/workspaces/<ws>/projects` |
+| ListRemoteViews | `HttpRemote::with_config(<project url>, <config>)`, then `list_view_refs()`: `GET <org url>/workspaces/<ws>/projects/<p>/refs/views` |
+| StartClone | `HostClone` (§12.5), over an `HttpRemote` built the same way |
+
+- **Not `StorageClient`.** Its constructor takes a bearer token and sends it on every request
+  [src], and atomic.storage answers an empty bearer with 401 [lab]. atomicd sends the two listing
+  GETs itself with `reqwest`, at the version Atomic's lockfile pins (0.12.28, already in
+  `atomicd/Cargo.lock` through `atomic-remote`). It decodes the response into `atomic-remote`'s
+  public `ApiResponse<Vec<WorkspaceInfo>>` and `ApiResponse<Vec<ProjectInfo>>` [src].
+- **The `HttpRemoteConfig`** has the 30 s timeout of §12.4 and no headers.
+- **Public only.** atomicd drops any workspace or project whose `visibility` isn't `public`.
+  Anonymously, atomic.storage returns only public ones anyway [lab], so this is a second check.
+- **One page,** as before: `StorageClient` reads one page and so does the CLI [src], and a page is
+  20 entries [lab] (R14).
+- **Errors.** An HTTP 401, 403 or 404 on any of the four calls is `REASON_NOT_FOUND`, with
+  atomicd's own sentence, for example "project `oss/atomic-skills` in org `atomic` isn't public,
+  or doesn't exist". UNVERIFIED which of the three a private project answers; SC30 records what a
+  project that doesn't exist answers. `REASON_AUTH` and `REASON_CONFIG` are no longer sent. Their
+  values stay in the enum, which only grows.
+- **The project URL** is still `<org url>/workspaces/<ws>/projects/<p>/code` (§12.4).
+
+**What was checked** [lab], on 2026-12-14, with `curl` and the 0.23.2 release CLI rather than
+0.22.1, against the `atomic` org's public `oss` workspace:
+
+- `GET https://atomic.atomic.storage/workspaces` answered 200 with one workspace, `oss`, while its
+  `metadata.total` was 4: the other three aren't public.
+- `GET …/workspaces/oss/projects` answered 200 with 17 projects, all public.
+- `GET …/workspaces/oss/projects/atomic-skills` and `…/refs/views` answered 200. The project's
+  `default_view` is `dev`, which isn't one of its views, so the picker must keep not choosing a
+  view in advance (§12.8).
+- With an empty `ATOMIC_CONFIG_DIR` and `HOME`, `atomic clone --view release
+  https://atomic.atomic.storage/workspaces/oss/projects/atomic-skills/code` cloned 21 changes and
+  32 files and passed its convergence check.
+- With the default view, `dev`, the CLI printed "View 'dev' not found on remote — starting empty"
+  and exited 0, leaving an empty repository. `HostClone` already refuses a view the remote doesn't
+  list (SD19).
+
+UNVERIFIED that `HostClone`, ported from 0.22.1, clones anonymously the same way, and that
+atomic.storage accepts a 0.22.1 client without a token (R15). SC30 checks both when it has
+network access, and SC15 (#83) again by hand.
+
+### 13.5 The setup service (SD26)
+
+The service keeps its five methods and its phases (§12.2). Its messages change, add-only:
+
+```proto
+message ListWorkspacesRequest { string org = 1; }
+message ListProjectsRequest { string workspace = 1; string org = 2; }
+message ListRemoteViewsRequest { string workspace = 1; string project = 2; string org = 3; }
+message StartCloneRequest { string workspace = 1; string project = 2; string view = 3; string org = 4; }
+message Choice {
+  string workspace = 1;
+  string project = 2;
+  string view = 3;
+  string project_url = 4;
+  string org = 5;                    // READY: the first label of origin's host; "" when single-tenant
+}
+message Server {
+  reserved 3;
+  reserved "identity";
+  string url = 1;                    // ATOMICD_SERVER_URL
+  string org = 2;                    // the request's org
+}
+```
+
+- **Every method that reaches atomic.storage** needs `org`. An empty or invalid one is
+  `atomicd:INVALID_ARGUMENT`, before any request.
+- **Errors:** §12.2's table without the `REASON_CONFIG` and `REASON_AUTH` rows.
+- **The order of the stories:** SC29 adds the fields and the page's org step while atomicd still
+  resolves the org from `config.toml`, so it ignores them until SC30. `main` works after each
+  merge. SC31 reserves `Server.identity`.
+
+**The editor's setup pages** (amends §12.8):
+
+| Method | Path | Change |
+|---|---|---|
+| GET | `/setup[?org=<org>[&workspace=<ws>[&project=<p>]]]` | Without `org`, the page is a form with one field, the org. With it, the workspaces of that org, then as before. |
+| GET | `/setup/projects?org=<org>&workspace=<ws>` | Gains `org`. |
+| GET | `/setup/views?org=<org>&workspace=<ws>&project=<p>` | Gains `org`. |
+| POST | `/setup/clone` | Gains the field `org`. |
+
+- **The org field** trims spaces and lowercases what the user typed, and the page shows the org it
+  lists, with a link back to the org form.
+- **Messages:** the "No workspaces" row says "No public workspaces in org `<org>` on `<server>`."
+  The `REASON_AUTH` and `REASON_CONFIG` rows go: a current atomicd never sends them. A
+  `REASON_NOT_FOUND` from a listing shows its message, with a link back to the org form.
+
+### 13.6 Security (amends §8 and §12.10)
+
+- **The socket boundary** is unchanged (§3.4), with the shorter allowlist (§13.3).
+- **No secrets.** There is no identity, secret key or token in any container. §8's bullet on the
+  secret key, §12.10's on the identity, and the token parts of §12.10's redaction no longer apply.
+- **Input rules,** added to §12.10's: an org is 1 to 63 bytes of `a`–`z`, `0`–`9` and `-`, and
+  doesn't start or end with `-`: one DNS label. It can't add a host label, a port, a path or
+  userinfo.
+- **Redaction** still applies to every message. `ATOMICD_SERVER_URL` can't hold userinfo, so no
+  URL atomicd builds has one.
+- **The working copy** can only be changed by atomicd, through StartClone. The editor's mount is
+  read-only (§13.8), and the editor has no route that writes (§13.7).
+
+### 13.7 The editor, read-only (SD25)
+
+**Routes:**
+
+| Kept | Removed |
+|---|---|
+| `GET /`, `GET /files/<path>`, `GET /tree`, `GET /views`, `GET /static/<file>`, the setup routes | `PUT /files/<path>` (save), `GET` and `POST /changes` (record), `GET /views/new` and `POST /views` (create a view), `PUT /views/current` (switch), `GET` and `POST /push` |
+
+A removed route answers as any unknown path or method does.
+
+**Packages:**
+
+| Package | Change |
+|---|---|
+| `internal/editor` | `Repo` keeps `Status`, `Views` and `Tracked`, and loses `Record`, `CreateView`, `SwitchView`, `Push` and `Remotes`. `Files` loses `Write`. `Save`, `Record`, `Changes`, `CreateView`, `SwitchView`, `PushPlan` and `Push` go, with the authors of the last record and the push state P(V). |
+| `internal/web` | The file page shows the text with no editing control. The overview lists the local views and marks the current one, with no switch, create or push controls. File state badges from Status stay. Nothing offers an action on them. |
+| `internal/atomicrpc` | Loses Record, CreateView, SwitchView and Push, and the §4.4 rows only they produce: `NothingToRecord`, `ConflictMarkers`, `Stale`, `UnrecordedChanges`, `ViewExists`, `ViewNotFound`, every `REMOTE` row, `RemoteNotConfigured`, `Unauthenticated` as `Auth`, and the unsigned-change check. `repo.Kind` values nothing produces go too. |
+| `internal/app` | `DOCEDIT_PUSH_TIMEOUT` goes, with its bound on the write timeout. The switch from setup to editing (§12.8) no longer sweeps temporary files: nothing writes them, and the mount is read-only. |
+| `internal/bootstrap` | Unchanged: it still reads `origin` through ListRemotes. |
+
+§4.6 no longer applies: the editor names no identity anywhere.
+
+**Adding edits back** is out of scope. It reopens SD5's question, who authors a change, and push
+needs an identity again (Q4).
+
+### 13.8 Compose (amends §12.9)
+
+| Service | Starts after | Mounts |
+|---|---|---|
+| `atomicd` | — | `/workspace` (rw), `atomicd-socket` at `/run/atomicd` |
+| `editor` | `atomicd` healthy | `/workspace` (ro), `atomicd-socket` at `/run/atomicd` |
+
+- **Removed:** the `/atomic-config` mount, `ATOMIC_HOST_CONFIG` and `ATOMICD_IDENTITY`.
+- **Added to `atomicd`:** `ATOMIC_CONFIG_DIR=/atomicd-config` (§13.3), and
+  `ATOMICD_SERVER_URL=${ATOMICD_SERVER_URL:-https://atomic.storage}`.
+- **The `.env` file:** `DOCEDIT_HOST_WORKSPACE`, `DOCEDIT_WORKCOPY`, `DOCEDIT_UID`, `DOCEDIT_GID`,
+  `DOCEDIT_PORT`, `ATOMICD_CLONE_TIMEOUT` and the optional `ATOMICD_SERVER_URL`.
+- **`compose.podman.yaml`** keeps `userns_mode: keep-id` and `security_opt: [label=disable]`: the
+  working copy is still a bind mount.
+- **`compose.e2e.yaml`'s `init` job** makes only the working copy. If `atomic record` needs an
+  identity to seed it, the throwaway identity stays in `init`'s own volume, which `atomicd` doesn't
+  mount. `atomicd` gets the same private `ATOMIC_CONFIG_DIR` as in `compose.yaml`.
+- **The release CLI image** (`deploy/atomic-cli/`) stays, for that `init` job only.
+
+### 13.9 Testing (amends §12.11)
+
+**Rust:**
+
+- **The server:** `ATOMICD_SERVER_URL=http://127.0.0.1:<port>` and `ATOMICD_SINGLE_TENANT=true`,
+  instead of a `config.toml`. No test creates an identity.
+- **The stub** from §12.11 records every request's headers, and every test that reaches it checks
+  that no request had an `Authorization` header.
+- **What they cover,** beyond §12.11's list without its `AUTH` and `CONFIG` cases:
+  - listings that drop a non-public entry;
+  - a 401, a 403 and a 404 on each of the four calls, each giving `NOT_FOUND`;
+  - an invalid org, giving `INVALID_ARGUMENT` with no request made;
+  - the server settings: each rule of §13.3, and the default;
+  - GetChange, Record, CreateView, SwitchView and PushChanges, each `PERMISSION_DENIED` in every
+    phase;
+  - startup with an empty `ATOMIC_CONFIG_DIR`, and no identity anywhere.
+
+**Go:** §12.11's tests, with an org in every setup call; the org form; the kept routes; and a
+request to each removed route, answered as an unknown route.
+
+**End to end:**
+
+- SC13's tests (`internal/atomicrpc/e2e_test.go`) lose the record, fence, view and push tests. A
+  new test checks, from the other container, that Record, CreateView, SwitchView and PushChanges
+  are `PERMISSION_DENIED`.
+- SC24 (#108) drops its throwaway identity and `config.toml`, starts `atomicd` with
+  `ATOMICD_SERVER_URL=https://127.0.0.1:1`, and passes an org in every setup call.
+- **Network.** Stories must merge on fakes and local builds alone (§10). SC30's pull request also
+  shows a real anonymous listing and clone of a public project when its machine has network access,
+  and says so when it doesn't. SC15 (#83) checks it by hand.
+
+**The verify list** doesn't change.
